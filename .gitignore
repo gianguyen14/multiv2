@@ -58,3 +58,6 @@ Thumbs.db
 /trace_output.txt
 
 /.claude/settings.local.json
+
+# graphify knowledge graph output (generated, machine-specific)
+/graphify-out/
