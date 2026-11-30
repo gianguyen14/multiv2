@@ -4,7 +4,7 @@
 
 ### Hệ thống truy hồi video đa phương thức, ưu tiên vận hành cục bộ
 
-**Văn bản → Khung hình · Video Q&A · TRAKE · Tìm bằng ảnh · OCR · ASR · Tinh chỉnh theo thời gian**
+**Văn bản → Khung hình · Video Q&A · TRAKE · OCR · ASR** (Tìm bằng ảnh: chỉ có trên nhánh thử nghiệm)
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Recommended-2496ED?logo=docker&logoColor=white)
@@ -25,57 +25,59 @@
 
 | Chế độ | Đầu vào | Kết quả | Tín hiệu chính |
 |---|---|---|---|
-| 🔎 **Textual KIS** | Mô tả bằng ngôn ngữ tự nhiên | Danh sách `video_id`, `frame_id` được xếp hạng | SigLIP2 + OCR + ASR + hợp nhất kết quả |
-| 💬 **Video Q&A** | Câu hỏi về nội dung video | Khung hình bằng chứng phục vụ bước trả lời | Hình ảnh + OCR + ASR |
-| 🧭 **TRAKE** | Chuỗi sự kiện có thứ tự | Một video + các khung hình đại diện theo đúng trình tự | Truy hồi thô + tinh chỉnh theo thời gian + DP alignment |
-| 🖼️ **Image Search** | Ảnh truy vấn | Các khung hình có nội dung hình ảnh tương đồng | SigLIP2 image embeddings |
-| 🔤 **OCR / ASR** | Khung hình + âm thanh | Văn bản có thể tìm kiếm | Tesseract + Faster Whisper |
+| 🔎 **Textual KIS** | Mô tả bằng ngôn ngữ tự nhiên | Danh sách `video_id`, `frame_id` được xếp hạng | Hợp nhất hình ảnh Qwen3-VL + OCR + ASR |
+| 💬 **Video Q&A** | Câu hỏi về nội dung video | Khung hình bằng chứng + `answer` (trích xuất hoặc LLM từ xa) | Bằng chứng hình ảnh + OCR + ASR |
+| 🧭 **TRAKE** | Chuỗi sự kiện có thứ tự | Một video + các khung hình đại diện theo đúng trình tự | Căn chỉnh sự kiện đơn điệu trong một video |
+| 🖼️ **Image Search** | Ảnh truy vấn | Các khung hình có nội dung hình ảnh tương đồng | **CHƯA CÓ TRÊN `main` HIỆN TẠI** (nhánh thử nghiệm) |
+| 🔤 **OCR / ASR** | Khung hình + âm thanh | Văn bản có thể tìm kiếm | Spool tính sẵn (nhập dữ liệu ngoại tuyến) |
 
-Lớp truy hồi hỗ trợ truy vấn tiếng Việt và tiếng Anh, xếp hạng lại dựa trên bằng chứng, loại bớt kết quả trùng lặp theo thời gian và QueryRefiner cục bộ tùy chọn. Khi QueryRefiner không khả dụng, hệ thống có thể quay về bộ phân tích truy vấn xác định để tiếp tục hoạt động.
+Backend tìm kiếm production là **Qwen3-VL-Embedding-2B** (1024 chiều). SigLIP2 — backend mặc định trước đây — nay là **LEGACY** và chỉ chạy khi được bật tường minh. Hệ thống hỗ trợ truy vấn tiếng Việt và tiếng Anh. **Tìm kiếm bằng ảnh CHƯA có trên backend `main` hiện tại** — tính năng này chỉ tồn tại trên một nhánh thử nghiệm đang chờ kiểm thử GPU, chưa được merge hay bật.
 
 ---
 
 ## 🧠 Kiến trúc tổng quan
 
 ```text
-                            ┌──────────────────────┐
-                            │   TRUY VẤN NGƯỜI DÙNG│
-                            │ text / image / Q&A   │
-                            │ chuỗi sự kiện TRAKE  │
-                            └──────────┬───────────┘
-                                       │
-                                       ▼
-                           ┌────────────────────────┐
-                           │   Phân tích truy vấn   │
-                           │ VI/EN · từ khóa · LLM │
-                           └───────────┬────────────┘
-                                       │
-                 ┌─────────────────────┼─────────────────────┐
-                 │                     │                     │
-                 ▼                     ▼                     ▼
-          ┌─────────────┐       ┌─────────────┐       ┌─────────────┐
-          │   SigLIP2   │       │     OCR     │       │     ASR     │
-          │ ảnh / text  │       │  Tesseract  │       │   Whisper   │
-          └──────┬──────┘       └──────┬──────┘       └──────┬──────┘
-                 │                     │                     │
-                 └─────────────────────┼─────────────────────┘
-                                       ▼
-                             ┌───────────────────┐
-                             │ Hợp nhất ứng viên │
-                             │ RRF + reranking   │
-                             └─────────┬─────────┘
-                                       │
-                     ┌─────────────────┼─────────────────┐
-                     │                 │                 │
-                     ▼                 ▼                 ▼
-                   KIS               Q&A              TRAKE
-                                                       │
-                                                       ▼
-                                             Dense TemporalRefiner
-                                                       │
-                                                       ▼
-                                            Căn chỉnh thứ tự bằng DP
+                               ┌──────────────────────┐
+                               │  TRUY VẤN NGƯỜI DÙNG │
+                               │ text / image / Q&A   │
+                               │ chuỗi sự kiện TRAKE  │
+                               └──────────┬───────────┘
+                                          │
+                                          ▼
+                              ┌────────────────────────┐
+                              │   Qwen3-VL-Embedding   │
+                              │ encode_query (1024-d)  │
+                              └───────────┬────────────┘
+                                          │
+                    ┌─────────────────────┼─────────────────────┐
+                    │                     │                     │
+                    ▼                     ▼                     ▼
+             ┌─────────────┐       ┌─────────────┐       ┌─────────────┐
+             │   FAISS     │       │     OCR     │       │     ASR     │
+             │ IndexFlatIP │       │  spool JSON │       │  spool JSON │
+             └──────┬──────┘       └──────┬──────┘       └──────┬──────┘
+                    │                     │                     │
+                    └─────────────────────┼─────────────────────┘
+                                          ▼
+                                ┌───────────────────┐
+                                │ Hợp nhất ứng viên │
+                                │ 0.70v+0.18o+0.12a │
+                                └─────────┬─────────┘
+                                          │
+                        ┌─────────────────┼─────────────────┐
+                        │                 │                 │
+                        ▼                 ▼                 ▼
+                      KIS               Q&A              TRAKE
+                                          │
+                                  tổng hợp câu trả lời
+                                 (mặc định: extractive /
+                                  tùy chọn: remote_llm)
 ```
+
+> **Backend production:** Qwen3-VL-Embedding-2B trên FAISS `IndexFlatIP` (1024 chiều), chỉ đọc từ DB đã đóng gói. SigLIP2 (`ConfiguredSearch` / RRF / Dense `TemporalRefiner`) là **legacy** và chỉ chạy khi đặt `SEARCH_BACKEND=siglip2`.
+> **Câu trả lời Video Q&A** được lấy từ bằng chứng OCR/ASR (extractive) hoặc từ bước `remote_llm` tùy chọn; xem `docs/QA_SYNTHESIS.md`.
+> **Tìm kiếm bằng ảnh** **CHƯA có trên `main` hiện tại** — chỉ có trên nhánh tính năng thử nghiệm, đang chờ kiểm thử GPU.
 
 ### `frame_id` là định danh chuẩn
 
@@ -87,6 +89,26 @@ for frame_id, frame in enumerate(container.decode(stream)):
 ```
 
 Hệ thống **không** suy ra `frame_id` chuẩn bằng công thức `timestamp × FPS`. Quy ước này giúp các bước nhập dữ liệu, truy hồi, đánh giá và tinh chỉnh theo thời gian cùng dùng một hệ quy chiếu khung hình thống nhất.
+
+---
+
+## 📚 Tài liệu
+
+Thư mục `docs/` là nguồn tham chiếu kỹ thuật chính thức:
+
+| Chủ đề | Tài liệu |
+|---|---|
+| Kiến trúc hệ thống (pipeline Qwen, DB, route) | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| Bảng so sánh khả năng các backend tìm kiếm (Qwen và SigLIP2) | [`docs/SEARCH_BACKENDS.md`](docs/SEARCH_BACKENDS.md) |
+| Schema DB v1 / DB v2 và định danh khung hình | [`docs/DATA_CONTRACT.md`](docs/DATA_CONTRACT.md) |
+| Tham chiếu REST API (mọi route, schema) | [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) |
+| Tổng hợp câu trả lời Q&A (extractive + remote_llm) | [`docs/QA_SYNTHESIS.md`](docs/QA_SYNTHESIS.md) |
+| Triển khai production (Docker, biến môi trường, chạy) | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) |
+| Tham chiếu đầy đủ biến môi trường | [`docs/RUNTIME_CONFIG.md`](docs/RUNTIME_CONFIG.md) |
+| Hướng dẫn nhanh 5 bước | [`docs/QUICKSTART.md`](docs/QUICKSTART.md) |
+| Architecture Decision Records | [`docs/ADR/`](docs/ADR/) |
+
+Nhật ký các milestone và báo cáo freeze cũ được lưu trữ trong [`docs/archive/`](docs/archive/) và vẫn còn trong lịch sử Git.
 
 ---
 
@@ -232,6 +254,53 @@ http://127.0.0.1:8000/health/live
 http://127.0.0.1:8000/health/ready
 http://127.0.0.1:8000/health
 ```
+
+## Backend production Qwen3-VL (mặc định)
+
+Backend tìm kiếm production là **Qwen3-VL-Embedding-2B**, chạy trên DB đã đóng gói
+sẵn gồm 47.430 vector 1024 chiều (một generation FAISS + spool OCR/ASR), được chọn
+bằng `SEARCH_BACKEND=qwen3_vl` (mặc định). DB được mount và đọc tại chỗ — không bao
+giờ bị nhập lại, mã hóa lại, sao chép hay ghi đè. Đường SigLIP2
+(`SEARCH_BACKEND=siglip2`) chỉ còn là chế độ legacy phải bật tường minh, và sẽ từ
+chối truy vấn một chỉ mục được tạo bằng Qwen.
+
+```bash
+# .env
+SEARCH_BACKEND=qwen3_vl
+AIC_DATA_DIR=/home/hermes/aic/data          # thư mục host chứa aic-db-v1/
+AIC_MODELS_DIR=/home/hermes/aic/models      # thư mục host chứa Qwen3-VL-Embedding-2B/
+VIDEO_PROCESSED_ROOT=/data/aic-db-v1/runtime
+QWEN3_VL_MODEL_DIR=/models/Qwen3-VL-Embedding-2B
+```
+
+Khả năng: truy vấn văn bản cho KIS, QA (câu trả lời dựa trên bằng chứng OCR/ASR)
+và TRAKE (chuỗi khung hình tăng dần trong một video). Tìm bằng ảnh và ảnh thu nhỏ
+của khung hình phụ thuộc vào backend/dữ liệu đang dùng. DB đóng gói không chứa
+JPEG, nên khi thiếu ảnh thu nhỏ giao diện sẽ hiển thị ảnh giữ chỗ. Xem trước video
+gốc dùng được khi đã cấu hình nguồn video như bên dưới; đường chạy mặc định không
+bao giờ tải video về.
+
+### Xem trước video gốc (tùy chọn)
+
+Kết quả có kèm `video_url` và `timestamp_seconds`. Khi người vận hành bấm
+**Play video**, FastAPI trả về file MP4 tương ứng có hỗ trợ tua theo byte-range, và
+frontend tua tới đúng thời điểm của kết quả sau khi metadata được tải. Cấu hình một
+nguồn (không cần nhập dữ liệu hay ghi lại DB):
+
+```bash
+# File cục bộ, phục vụ tại chỗ:
+VIDEO_SOURCE_DIR=/path/to/videos
+# Hoặc tải lười theo video ID ở lần bấm đầu tiên:
+VIDEO_SOURCE_URL_TEMPLATE=https://host/videos/{video_id}.mp4
+# Thư mục cache cho video tải lười:
+VIDEO_CACHE_DIR=/path/to/cache/videos
+```
+
+API từ chối các video ID không an toàn, tải file theo kiểu nguyên tử (atomic) và
+giới hạn mỗi file tải từ xa tối đa 2 GiB. Nếu không cấu hình nguồn, tìm kiếm vẫn
+hoạt động nhưng nút Play sẽ bị ẩn.
+
+`SEARCH_ENCODER` vẫn được chấp nhận như tên gọi legacy của `SEARCH_BACKEND`.
 
 Linux / WSL2:
 
@@ -638,9 +707,9 @@ projectctl.py  CLI quản trị và điểm vào chính của project
 
 # 🎯 Trạng thái hiện tại
 
-**`1.1.0-rc3` — mã nguồn đang ở giai đoạn kiểm thử trước khi phát hành**
+**Bản release candidate `1.1.0-rc3`**
 
-RC2 hiện đang được kiểm thử trên môi trường NVIDIA GPU mục tiêu trước khi phát hành. Mọi tuyên bố về hiệu năng nên dựa trên dữ liệu đại diện và kết quả kiểm thử đã được ghi nhận.
+Bản release candidate này đang được kiểm thử trên môi trường NVIDIA GPU mục tiêu trước khi phát hành. Mọi tuyên bố về hiệu năng nên dựa trên dữ liệu đại diện và kết quả kiểm thử đã được ghi nhận.
 
 <div align="center">
 
