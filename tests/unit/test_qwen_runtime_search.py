@@ -14,7 +14,11 @@ import faiss
 import numpy as np
 import pytest
 
-from backend.app.services.qwen_runtime_search import QwenRuntimeSearch
+from backend.app.services.qwen_runtime_search import (
+    QwenRuntimeSearch,
+    align_trake_events,
+    lexical_score,
+)
 
 VIDEO = "VID"
 
@@ -224,7 +228,7 @@ def test_ocr_evidence_expands_candidates(runtime, tmp_path):
     assert ocr_hit["frame_uid"] == _canonical_uid(1)
     assert "50h" in (ocr_hit["ocr_evidence"] or "").lower()
     assert provider._ocr_records[0]["token_set"] == frozenset({"biển", "số", "50h", "12345"})
-    assert provider._ocr_records[0]["token_string"] == "biển số 50h 12345"
+    assert provider._ocr_records[0]["tokens"] == ("biển", "số", "50h", "12345")
 
 
 def test_video_level_text_evidence_attached_to_every_row(runtime, tmp_path):
@@ -276,6 +280,79 @@ def test_trake_impossible_sequence_errors(runtime, tmp_path):
     provider = _search(runtime, model_dir, "x")
     with pytest.raises(ValueError, match="no single video covers every event"):
         provider.handle({"query_type": "trake", "events": ["t0"] * 7, "top_k": 5})
+
+
+def _row(video, frame, score):
+    return {"video_id": video, "source_frame_index_zero_based": frame, "score": score}
+
+
+def test_trake_alignment_picks_highest_scoring_video_not_first_by_id():
+    per_event = [
+        [_row("A", 1, 0.2), _row("Z", 1, 0.9)],
+        [_row("A", 5, 0.2), _row("Z", 5, 0.9)],
+    ]
+    video, chain = align_trake_events(per_event)
+    assert video == "Z"
+    assert [r["source_frame_index_zero_based"] for r in chain] == [1, 5]
+
+
+def test_trake_alignment_recovers_sequence_greedy_would_miss():
+    # Event 1's best hit (frame 50) leaves nothing later for event 2, but
+    # frames 10 -> 20 form a valid chain.
+    per_event = [
+        [_row("V", 50, 0.9), _row("V", 10, 0.6)],
+        [_row("V", 20, 0.8)],
+    ]
+    video, chain = align_trake_events(per_event)
+    assert video == "V"
+    assert [r["source_frame_index_zero_based"] for r in chain] == [10, 20]
+
+
+def test_trake_alignment_maximizes_total_score():
+    per_event = [
+        [_row("V", 1, 0.9), _row("V", 3, 0.5)],
+        [_row("V", 2, 0.1), _row("V", 4, 0.9)],
+    ]
+    _, chain = align_trake_events(per_event)
+    assert [r["source_frame_index_zero_based"] for r in chain] == [1, 4]
+
+
+def test_trake_alignment_requires_strictly_increasing_frames():
+    per_event = [[_row("V", 3, 0.9)], [_row("V", 3, 0.9)]]
+    assert align_trake_events(per_event) is None
+
+
+def test_trake_frame_ids_follow_submission_policy(runtime, tmp_path):
+    model_dir = _touch_model(tmp_path / "model")
+    provider = _search(runtime, model_dir, "x")
+    provider._initialize()
+    for payload in provider._bundle.resolver.payloads.values():
+        payload["submission_frame_id"] = payload["source_frame_index_zero_based"] + 1
+    row = provider.handle({"query_type": "trake", "events": ["t0", "t2"], "top_k": 5})[0]
+    assert row["frame_ids"] == [1, 3]
+    assert row["frame_id"] == 1
+    assert row["source_frame_index_zero_based"] == 0
+    assert row["frame_uid"] == _canonical_uid(0)
+
+
+def test_lexical_matches_text_that_lost_its_diacritics():
+    assert lexical_score("60 giây", "htvo hd 06:30:11 giay") > 0.0
+    assert lexical_score("bien so", "biển số xe") == lexical_score("biển số", "biển số xe")
+
+
+def test_lexical_never_matches_two_different_accents():
+    assert lexical_score("bán", "bạn") == 0.0
+
+
+def test_lexical_unifies_old_and_new_tone_placement():
+    assert lexical_score("khánh hòa", "khánh hoà") == 1.0
+    assert lexical_score("thủy điện", "thuỷ điện") == 1.0
+
+
+def test_lexical_phrase_requires_whole_tokens():
+    assert lexical_score("ba con", "ba conan") < 1.0
+    assert lexical_score("xe 79", "xe 790 khác") < 1.0
+    assert lexical_score("ba con", "có ba con mèo") == 1.0
 
 
 def test_trake_empty_events_rejected(runtime, tmp_path):

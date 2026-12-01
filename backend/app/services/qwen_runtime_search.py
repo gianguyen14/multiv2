@@ -21,6 +21,7 @@ SigLIP2 remains available only as explicit legacy mode.
 from __future__ import annotations
 
 import bisect
+import functools
 import os
 import re
 import threading
@@ -50,6 +51,63 @@ _STOPWORDS = frozenset({
     "không", "đến", "các", "thì", "mà", "như", "the", "a", "an", "of", "in", "on", "to",
 })
 
+# Per-event candidate pool for TRAKE. A video can only be aligned if every
+# event has a hit in it, so a shallow pool silently drops the right video.
+TRAKE_EVENT_POOL = 100
+
+
+def _align_video(event_rows: list[list[dict[str, Any]]]) -> tuple[float, list[dict[str, Any]]] | None:
+    """Max-total-score sequence with strictly increasing frames (DP).
+
+    ``event_rows[e]`` holds one video's candidate rows for event ``e``. Ties
+    keep the earliest frames so the result is deterministic.
+    """
+    frame = "source_frame_index_zero_based"
+    # best[i] = (total score, row chain) ending at candidate i of the current event
+    previous: list[tuple[int, float, list[dict[str, Any]]]] = [(-1, 0.0, [])]
+    for rows in event_rows:
+        current: list[tuple[int, float, list[dict[str, Any]]]] = []
+        for row in sorted(rows, key=lambda r: (int(r[frame]), -float(r["score"]))):
+            position = int(row[frame])
+            best = None
+            for prev_pos, prev_total, prev_chain in previous:
+                if prev_pos < position and (best is None or prev_total > best[0]):
+                    best = (prev_total, prev_chain)
+            if best is not None:
+                current.append((position, best[0] + float(row["score"]), best[1] + [row]))
+        if not current:
+            return None
+        previous = current
+    total, chain = max(
+        ((total, chain) for _, total, chain in previous),
+        key=lambda item: (item[0], [-int(r[frame]) for r in item[1]]),
+    )
+    return total, chain
+
+
+def align_trake_events(
+    per_event: list[list[dict[str, Any]]],
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Pick the video whose best ordered event chain has the highest total score.
+
+    Every event must be matched inside the same video at strictly increasing
+    frames. Ties between videos fall back to ``video_id`` for determinism.
+    """
+    if not per_event:
+        return None
+    videos = set.intersection(*({row["video_id"] for row in rows} for rows in per_event))
+    best: tuple[float, str, list[dict[str, Any]]] | None = None
+    for video in sorted(videos):
+        aligned = _align_video(
+            [[row for row in rows if row["video_id"] == video] for rows in per_event]
+        )
+        if aligned is not None and (best is None or aligned[0] > best[0]):
+            best = (aligned[0], video, aligned[1])
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
 QWEN_BACKEND_NAMES = {"qwen3_vl", "qwen3_vl_embedding_2b", "qwen3-vl-embedding-2b"}
 
 
@@ -57,43 +115,110 @@ def normalize_text(value: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFC", value or "")).strip().casefold()
 
 
+_TONE_MARKS = "\u0300\u0301\u0303\u0309\u0323"
+# Old ("hoà", "thuỷ") and new ("hòa", "thủy") tone placement in open
+# oa/oe/uy syllables are the same word; NFC keeps them distinct. Move the tone
+# onto the final vowel so both spellings share one form.
+_OLD_NEW_TONE = re.compile(rf"(o)([{_TONE_MARKS}])([ae])$|(u)([{_TONE_MARKS}])(y)$")
+
+
+def _unify_tone_placement(token: str) -> str:
+    decomposed = unicodedata.normalize("NFD", token)
+    moved = _OLD_NEW_TONE.sub(
+        lambda m: (m.group(1) or m.group(4)) + (m.group(3) or m.group(6)) + (m.group(2) or m.group(5)),
+        decomposed,
+    )
+    return unicodedata.normalize("NFC", moved)
+
+
+@functools.lru_cache(maxsize=65536)
+def fold_diacritics(token: str) -> str:
+    """Strip Vietnamese diacritics (``đ`` -> ``d``) for accent-insensitive matching."""
+    decomposed = unicodedata.normalize("NFD", token.replace("đ", "d"))
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def content_tokens(value: str) -> list[str]:
-    return [
-        token for token in re.findall(r"[\w]+", normalize_text(value), flags=re.UNICODE)
-        if token not in _STOPWORDS
-    ]
+    tokens = (
+        _unify_tone_placement(token)
+        for token in re.findall(r"[\w]+", normalize_text(value), flags=re.UNICODE)
+    )
+    return [token for token in tokens if token not in _STOPWORDS]
+
+
+def prepare_lexical_record(tokens: list[str]) -> dict[str, Any]:
+    """Token features used by ``_prepared_lexical_score``, built once per text."""
+    return {
+        "tokens": tuple(tokens),
+        "token_set": frozenset(tokens),
+        # Unaccented tokens (e.g. OCR that lost its diacritics) and the folded
+        # form of every token, for accent-insensitive matching.
+        "plain_set": frozenset(t for t in tokens if fold_diacritics(t) == t),
+        "folded_set": frozenset(fold_diacritics(t) for t in tokens),
+    }
+
+
+def _token_matches(query_token: str, record: dict[str, Any]) -> bool:
+    """Exact match, or a match across a missing-diacritics side only.
+
+    Two differently accented tokens never match ("bán" vs "bạn"); an accented
+    token matches its unaccented spelling in either direction.
+    """
+    if query_token in record["token_set"]:
+        return True
+    folded = fold_diacritics(query_token)
+    if folded == query_token:
+        return query_token in record["folded_set"]
+    return folded in record["plain_set"]
+
+
+def _pair_matches(query_token: str, text_token: str) -> bool:
+    if query_token == text_token:
+        return True
+    folded_query = fold_diacritics(query_token)
+    folded_text = fold_diacritics(text_token)
+    if folded_query != folded_text:
+        return False
+    return folded_query == query_token or folded_text == text_token
+
+
+def _contains_phrase(query_tokens: list[str], text_tokens: tuple[str, ...]) -> bool:
+    """Whole-token consecutive match, so "ba con" does not match "ba conan"."""
+    width = len(query_tokens)
+    for offset in range(len(text_tokens) - width + 1):
+        if all(
+            _pair_matches(query_tokens[i], text_tokens[offset + i]) for i in range(width)
+        ):
+            return True
+    return False
 
 
 def lexical_score(query: str, text: str) -> float:
     """Dice-coefficient / phrase lexical overlap used by the verified runtime."""
-    q = content_tokens(query)
-    t = content_tokens(text)
-    qs, ts = set(q), set(t)
-    if not qs or not ts:
-        return 0.0
-    overlap = qs & ts
-    if not overlap:
-        return 0.0
-    dice = 2.0 * len(overlap) / (len(qs) + len(ts))
-    phrase = 1.0 if len(q) >= 2 and " ".join(q) in " ".join(t) else 0.0
-    return min(1.0, max(dice, phrase))
+    query_tokens = content_tokens(query)
+    return _prepared_lexical_score(
+        query_tokens, set(query_tokens), prepare_lexical_record(content_tokens(text))
+    )
 
 
 def _prepared_lexical_score(
     query_tokens: list[str],
     query_set: set[str],
-    query_phrase: str,
     record: dict[str, Any],
 ) -> float:
-    """Equivalent lexical score using record features prepared once at load time."""
+    """Lexical score using record features prepared once at load time."""
     token_set = record["token_set"]
     if not query_set or not token_set:
         return 0.0
-    overlap = query_set & token_set
-    if not overlap:
+    matched = sum(1 for token in query_set if _token_matches(token, record))
+    if not matched:
         return 0.0
-    dice = 2.0 * len(overlap) / (len(query_set) + len(token_set))
-    phrase = 1.0 if len(query_tokens) >= 2 and query_phrase in record["token_string"] else 0.0
+    dice = 2.0 * matched / (len(query_set) + len(token_set))
+    phrase = (
+        1.0
+        if len(query_tokens) >= 2 and _contains_phrase(query_tokens, record["tokens"])
+        else 0.0
+    )
     return min(1.0, max(dice, phrase))
 
 
@@ -244,14 +369,12 @@ class QwenRuntimeSearch:
                     timestamp = (start + end) / 2.0
                     raw = row.get("raw_transcript") or row.get("raw_text", "")
                 normalized = normalize_text(text)
-                tokens = content_tokens(normalized)
                 rows.append({
                     "video_id": str(row.get("video_id", "")),
                     "timestamp_seconds": timestamp,
                     "text": normalized,
                     "raw_text": raw,
-                    "token_set": frozenset(tokens),
-                    "token_string": " ".join(tokens),
+                    **prepare_lexical_record(content_tokens(normalized)),
                 })
         return rows
 
@@ -337,10 +460,9 @@ class QwenRuntimeSearch:
     def _top_text_hits(self, query: str, records: list[dict[str, Any]], limit: int = 500):
         query_tokens = content_tokens(query)
         query_set = set(query_tokens)
-        query_phrase = " ".join(query_tokens)
         best: dict[str, tuple[float, str]] = {}
         for row in records:
-            score = _prepared_lexical_score(query_tokens, query_set, query_phrase, row)
+            score = _prepared_lexical_score(query_tokens, query_set, row)
             if score <= 0.0:
                 continue
             uid = nearest_uid(self._timeline, row["video_id"], row["timestamp_seconds"])
@@ -453,45 +575,26 @@ class QwenRuntimeSearch:
             raise ValueError("TRAKE requires a non-empty ordered events list")
 
         per_event = [
-            self.search_single(event, top_k=max(10, top_k)) for event in events
+            self.search_single(event, top_k=max(TRAKE_EVENT_POOL, top_k))
+            for event in events
         ]
 
-        videos = {row["video_id"] for row in per_event[0]}
-        best_video = None
-        best_sequence = []
-        for video in sorted(videos):
-            sequence = []
-            previous = -1
-            for event_rows in per_event:
-                chosen = next(
-                    (
-                        row for row in event_rows
-                        if row["video_id"] == video
-                        and row["source_frame_index_zero_based"] > previous
-                    ),
-                    None,
-                )
-                if chosen is None:
-                    sequence = []
-                    break
-                sequence.append(chosen)
-                previous = chosen["source_frame_index_zero_based"]
-            if len(sequence) > len(best_sequence):
-                best_video = video
-                best_sequence = sequence
-
-        if best_video is None or len(best_sequence) != len(events):
+        aligned = align_trake_events(per_event)
+        if aligned is None:
             raise ValueError(
                 "TRAKE: no single video covers every event in increasing frame order"
             )
+        best_video, best_sequence = aligned
 
-        frame_ids = [int(row["source_frame_index_zero_based"]) for row in best_sequence]
+        # Submission frame IDs, same as KIS rows (honours FrameIdPolicy).
+        frame_ids = [int(item["frame_id"]) for item in best_sequence]
+        first = best_sequence[0]
         row = {
             "video_id": best_video,
             "frame_id": frame_ids[0],
             "frame_ids": frame_ids,
-            "source_frame_index_zero_based": frame_ids[0],
-            "frame_uid": f"{best_video}:{str(frame_ids[0]).zfill(9)}",
+            "source_frame_index_zero_based": int(first["source_frame_index_zero_based"]),
+            "frame_uid": first["frame_uid"],
             "timestamp_seconds": best_sequence[0].get("timestamp_seconds"),
             "score": float(sum(item["score"] for item in best_sequence) / len(best_sequence)),
             "visual_score": float(sum(item["visual_score"] for item in best_sequence) / len(best_sequence)),
