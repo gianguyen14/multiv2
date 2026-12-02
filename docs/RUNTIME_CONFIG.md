@@ -83,6 +83,17 @@ The Question Answering subsystem provides grounded answer synthesis over retriev
 | `TRAKE_TEMPORAL_REFINE_MAX_FRAMES_PER_REGION`| integer| `50`| Positive integer | Max decoded frames evaluated per temporal region. |
 | `TRAKE_TEMPORAL_REFINE_CACHE_ENABLED`| boolean| `true`| `true`, `false` | In-memory cache toggle for decoded refinement embeddings. |
 
+The `qwen3_vl` backend (production) ranks TRAKE alignments with these settings. Settings that change the top result default to off; enable them only after an `evaluate --competition --compare` run shows a gain.
+
+| Variable | Type | Default Value | Valid Options / Range | Description |
+|---|---|---|---|---|
+| `TRAKE_PATHS_PER_VIDEO` | integer | `3` | Positive integer | Distinct alignments returned per video (exact k-best). |
+| `TRAKE_ALLOW_MISSES` | boolean | `true` | `true`, `false` | Return partial alignments after all full ones; unmatched events get interpolated frames and are listed in `missing_events`. `false` restores the HTTP 400 when no video covers every event. |
+| `TRAKE_MISS_PENALTY` | float | `0.35` | `>= 0` | Score subtracted per unmatched event (orders partial alignments with the same miss count). |
+| `TRAKE_GAP_PENALTY_PER_S` | float | `0.0` | `>= 0` | Score subtracted per second between consecutive matched events. Changes ranking. |
+| `TRAKE_MAX_GAP_S` | float | `0.0` | `0` (off) or seconds | Reject transitions longer than this. Changes ranking. |
+| `TRAKE_EVENT_NORMALIZE` | boolean | `false` | `true`, `false` | Divide each event's scores by that event's best score before alignment. Changes ranking. |
+
 > [!NOTE]
 > **TRAKE 400 Bad Request Contract:** In production `QwenRuntimeSearch`, multi-event queries require a single video to satisfy all events in strictly increasing frame order ($f_1 < f_2 < \dots < f_m$). If no single video in the recalled pool covers every event monotonically, `QwenRuntimeSearch.search_trake` raises `ValueError("TRAKE: no single video covers every event in increasing frame order")`, and FastAPI correctly returns **HTTP 400 Bad Request**. This is mathematically verified and intentional behavior.
 

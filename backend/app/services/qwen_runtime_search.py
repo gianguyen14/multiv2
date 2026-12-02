@@ -38,6 +38,11 @@ from backend.app.embeddings.qwen3_vl import (
     resolve_model_dir,
     weights_available,
 )
+from backend.app.retrieval.trake_paths import (
+    TrakePathConfig,
+    fill_missing_frames,
+    rank_trake_alignments,
+)
 from backend.app.video.frame_index import load_current_frame_index
 from backend.app.services.video_source import video_url_for
 from backend.app.services.qa_answer_synthesizer import QAAnswerResult, QAAnswerSynthesizer
@@ -56,56 +61,37 @@ _STOPWORDS = frozenset({
 TRAKE_EVENT_POOL = 100
 
 
-def _align_video(event_rows: list[list[dict[str, Any]]]) -> tuple[float, list[dict[str, Any]]] | None:
-    """Max-total-score sequence with strictly increasing frames (DP).
-
-    ``event_rows[e]`` holds one video's candidate rows for event ``e``. Ties
-    keep the earliest frames so the result is deterministic.
-    """
-    frame = "source_frame_index_zero_based"
-    # best[i] = (total score, row chain) ending at candidate i of the current event
-    previous: list[tuple[int, float, list[dict[str, Any]]]] = [(-1, 0.0, [])]
-    for rows in event_rows:
-        current: list[tuple[int, float, list[dict[str, Any]]]] = []
-        for row in sorted(rows, key=lambda r: (int(r[frame]), -float(r["score"]))):
-            position = int(row[frame])
-            best = None
-            for prev_pos, prev_total, prev_chain in previous:
-                if prev_pos < position and (best is None or prev_total > best[0]):
-                    best = (prev_total, prev_chain)
-            if best is not None:
-                current.append((position, best[0] + float(row["score"]), best[1] + [row]))
-        if not current:
-            return None
-        previous = current
-    total, chain = max(
-        ((total, chain) for _, total, chain in previous),
-        key=lambda item: (item[0], [-int(r[frame]) for r in item[1]]),
-    )
-    return total, chain
-
-
 def align_trake_events(
     per_event: list[list[dict[str, Any]]],
 ) -> tuple[str, list[dict[str, Any]]] | None:
-    """Pick the video whose best ordered event chain has the highest total score.
+    """Best full alignment (every event matched), or ``None``.
 
-    Every event must be matched inside the same video at strictly increasing
-    frames. Ties between videos fall back to ``video_id`` for determinism.
+    Kept for callers of the original single-result API; ``rank_trake_alignments``
+    returns every ranked alignment.
     """
-    if not per_event:
+    ranked = rank_trake_alignments(
+        per_event, TrakePathConfig(paths_per_video=1, allow_misses=False), limit=1
+    )
+    if not ranked:
         return None
-    videos = set.intersection(*({row["video_id"] for row in rows} for rows in per_event))
-    best: tuple[float, str, list[dict[str, Any]]] | None = None
-    for video in sorted(videos):
-        aligned = _align_video(
-            [[row for row in rows if row["video_id"] == video] for rows in per_event]
-        )
-        if aligned is not None and (best is None or aligned[0] > best[0]):
-            best = (aligned[0], video, aligned[1])
-    if best is None:
-        return None
-    return best[1], best[2]
+    return ranked[0].video_id, ranked[0].matched
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name)
+    return default if value in (None, "") else float(value)
+
+
+def trake_config_from_env() -> TrakePathConfig:
+    """TRAKE path settings; ranking-changing knobs default to off."""
+    return TrakePathConfig(
+        paths_per_video=int(_env_float("TRAKE_PATHS_PER_VIDEO", 3)),
+        allow_misses=os.getenv("TRAKE_ALLOW_MISSES", "true").lower() == "true",
+        miss_penalty=_env_float("TRAKE_MISS_PENALTY", 0.35),
+        gap_penalty_per_s=_env_float("TRAKE_GAP_PENALTY_PER_S", 0.0),
+        max_gap_s=_env_float("TRAKE_MAX_GAP_S", 0.0),
+        normalize_events=os.getenv("TRAKE_EVENT_NORMALIZE", "false").lower() == "true",
+    )
 
 
 QWEN_BACKEND_NAMES = {"qwen3_vl", "qwen3_vl_embedding_2b", "qwen3-vl-embedding-2b"}
@@ -326,6 +312,7 @@ class QwenRuntimeSearch:
         self.answer_synthesizer = QAAnswerSynthesizer.from_env()
         self.enable_ocr = enable_ocr and os.getenv("SEARCH_ENABLE_OCR", "true").lower() == "true"
         self.enable_asr = enable_asr and os.getenv("SEARCH_ENABLE_ASR", "true").lower() == "true"
+        self.trake_config = trake_config_from_env()
         self.encoder_factory = encoder_factory or (
             lambda: Qwen3VlLocalEmbedder(model_dir=self.model_dir, instruction=self.instruction)
         )
@@ -588,7 +575,12 @@ class QwenRuntimeSearch:
         return evidence[:100]
 
     def search_trake(self, events: list[str], top_k: int = 100) -> list[dict[str, Any]]:
-        """Ordered TRAKE: query each event, then enforce one video + increasing frames."""
+        """Ranked TRAKE alignments: one video each, increasing frames per event.
+
+        Full alignments rank first; when ``TRAKE_ALLOW_MISSES`` is on, partial
+        alignments follow (their unmatched events get interpolated frames and
+        are listed in ``missing_events``) so partial-credit ranks are filled.
+        """
         self._initialize()
         events = [event for event in events if isinstance(event, str) and event.strip()]
         if not events:
@@ -598,35 +590,41 @@ class QwenRuntimeSearch:
             self.search_single(event, top_k=max(TRAKE_EVENT_POOL, top_k))
             for event in events
         ]
-
-        aligned = align_trake_events(per_event)
-        if aligned is None:
+        paths = rank_trake_alignments(per_event, self.trake_config, limit=int(top_k))
+        if not paths:
             raise ValueError(
                 "TRAKE: no single video covers every event in increasing frame order"
             )
-        best_video, best_sequence = aligned
+        return [self._trake_row(path, rank) for rank, path in enumerate(paths, 1)]
 
+    @staticmethod
+    def _trake_row(path, rank: int) -> dict[str, Any]:
+        matched = path.matched
         # Submission frame IDs, same as KIS rows (honours FrameIdPolicy).
-        frame_ids = [int(item["frame_id"]) for item in best_sequence]
-        first = best_sequence[0]
+        frame_ids = fill_missing_frames(
+            [None if item is None else int(item["frame_id"]) for item in path.rows]
+        )
+        first = matched[0]
         row = {
-            "video_id": best_video,
+            "video_id": path.video_id,
             "frame_id": frame_ids[0],
             "frame_ids": frame_ids,
             "source_frame_index_zero_based": int(first["source_frame_index_zero_based"]),
             "frame_uid": first["frame_uid"],
-            "timestamp_seconds": best_sequence[0].get("timestamp_seconds"),
-            "score": float(sum(item["score"] for item in best_sequence) / len(best_sequence)),
-            "visual_score": float(sum(item["visual_score"] for item in best_sequence) / len(best_sequence)),
-            "ocr_score": float(sum(item["ocr_score"] for item in best_sequence) / len(best_sequence)),
-            "asr_score": float(sum(item["asr_score"] for item in best_sequence) / len(best_sequence)),
+            "timestamp_seconds": first.get("timestamp_seconds"),
+            "score": float(path.score),
+            "visual_score": float(sum(item["visual_score"] for item in matched) / len(matched)),
+            "ocr_score": float(sum(item["ocr_score"] for item in matched) / len(matched)),
+            "asr_score": float(sum(item["asr_score"] for item in matched) / len(matched)),
             "events": [{"frame_id": frame_id} for frame_id in frame_ids],
-            "video_url": video_url_for(best_video),
+            "missing_events": [index for index, item in enumerate(path.rows) if item is None],
+            "rank": rank,
+            "video_url": video_url_for(path.video_id),
         }
         # Additive per-video text evidence: pick strongest OCR/ASR hit across
         # every event row chosen for this video.
         for prefix in ("ocr", "asr"):
-            hit_rows = [r for r in best_sequence if float(r.get(f"video_{prefix}_score") or 0.0) > 0.0]
+            hit_rows = [r for r in matched if float(r.get(f"video_{prefix}_score") or 0.0) > 0.0]
             if hit_rows:
                 top = max(hit_rows, key=lambda r: float(r[f"video_{prefix}_score"]))
                 row[f"video_{prefix}_score"] = float(top[f"video_{prefix}_score"])
@@ -638,7 +636,7 @@ class QwenRuntimeSearch:
                 row[f"{prefix}_hit_frame_uid"] = None
                 row[f"{prefix}_hit_timestamp_seconds"] = None
                 row[f"video_{prefix}_evidence"] = ""
-        return [row]
+        return row
 
     def handle(self, request: dict[str, Any]) -> list[dict[str, Any]]:
         """Serves ``POST /api/search`` request payloads with explicit capability errors."""

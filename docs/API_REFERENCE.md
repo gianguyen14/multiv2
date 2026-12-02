@@ -337,7 +337,7 @@ Content-Type: application/json
 ```
 
 #### Success Response (200 OK)
-Returns single best matching video satisfying monotonic temporal order across all events:
+Returns up to `top_k` ranked alignments (several per video, see `TRAKE_PATHS_PER_VIDEO`). Alignments that match every event in strictly increasing frame order come first; partial alignments follow, with interpolated frames for the events listed in `missing_events`:
 ```json
 {
   "results": [
@@ -357,6 +357,8 @@ Returns single best matching video satisfying monotonic temporal order across al
         {"frame_id": 2400},
         {"frame_id": 3900}
       ],
+      "missing_events": [],
+      "rank": 1,
       "video_url": "/api/video/L25_V004",
       "video_ocr_score": 0.0,
       "video_asr_score": 0.0,
@@ -368,7 +370,7 @@ Returns single best matching video satisfying monotonic temporal order across al
 ```
 
 #### Failure Response: Documented Multi-Event Invariant (400 Bad Request)
-When no single video in the database contains all requested events in strictly ascending chronological frame order, the backend intentionally raises `ValueError`:
+When no video has a hit for any event, or when `TRAKE_ALLOW_MISSES=false` and no single video contains all requested events in strictly ascending frame order, the backend raises `ValueError`:
 ```http
 HTTP/1.1 400 Bad Request
 Content-Type: application/json

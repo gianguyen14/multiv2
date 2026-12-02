@@ -623,6 +623,10 @@
 
     if (mode === "trake" && Array.isArray(item.frame_ids)) {
       appendOptionalBlock(meta, "TRAKE frames", item.frame_ids.join(" → "));
+      if (Array.isArray(item.missing_events) && item.missing_events.length) {
+        const events = item.missing_events.map((index) => `#${index + 1}`).join(", ");
+        appendOptionalBlock(meta, "Unmatched events (interpolated frames)", events);
+      }
     }
 
     if (hasOwn(item, "answer") && item.answer !== null && item.answer !== undefined) {

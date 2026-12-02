@@ -267,19 +267,33 @@ def test_trake_success_returns_ordered_frames(runtime, tmp_path):
     results = provider.handle(
         {"query_type": "trake", "events": ["t0", "t2"], "top_k": 5}
     )
-    assert len(results) == 1
+    assert len(results) >= 1
+    assert [row["rank"] for row in results] == list(range(1, len(results) + 1))
     row = results[0]
+    assert row["missing_events"] == []
     assert row["video_id"] == VIDEO
     assert row["frame_ids"] == [0, 2]
     assert row["frame_id"] == 0
     assert row["events"] == [{"frame_id": 0}, {"frame_id": 2}]
 
 
-def test_trake_impossible_sequence_errors(runtime, tmp_path):
+def test_trake_impossible_sequence_errors_without_misses(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("TRAKE_ALLOW_MISSES", "false")
     model_dir = _touch_model(tmp_path / "model")
     provider = _search(runtime, model_dir, "x")
     with pytest.raises(ValueError, match="no single video covers every event"):
         provider.handle({"query_type": "trake", "events": ["t0"] * 7, "top_k": 5})
+
+
+def test_trake_partial_alignment_fills_missing_events(runtime, tmp_path):
+    model_dir = _touch_model(tmp_path / "model")
+    provider = _search(runtime, model_dir, "x")
+    # Only 6 indexed frames: 7 strictly increasing events cannot all match.
+    results = provider.handle({"query_type": "trake", "events": ["t0"] * 7, "top_k": 5})
+    row = results[0]
+    assert row["missing_events"]
+    assert len(row["frame_ids"]) == 7
+    assert all(isinstance(f, int) and f >= 0 for f in row["frame_ids"])
 
 
 def _row(video, frame, score):
