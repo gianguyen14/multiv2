@@ -65,3 +65,29 @@ def test_compare_reports_pairs_queries_and_bootstraps(tmp_path):
     assert result["paired_queries"] == {"kis": 2, "qa": 1, "trake": 1}
     assert result["changed_queries"]["kis"] == 2
     assert compare_reports(current, current)["paired_delta_ci95"] == [0.0, 0.0]
+
+
+def test_qa_answer_containment_is_a_diagnostic_not_the_score(tmp_path):
+    _write_dataset(tmp_path)
+    runners = {
+        "kis": lambda record: [],
+        "qa": lambda record: [{"video_id": "v", "frame_id": 1, "answer": "Trời có màu xanh ngắt"}],
+        "trake": lambda record: [],
+    }
+    report = evaluate_competition(tmp_path, runners)
+    assert report["qa"]["final_score"] == 0
+    assert report["qa"]["answer_contained@1"] == 1
+    assert report["queries"]["qa"][0]["answer_contained_rank"] == 1
+
+
+def test_qa_answer_containment_needs_the_interval_and_a_whole_word(tmp_path):
+    _write_dataset(tmp_path)
+    runners = {
+        "kis": lambda record: [],
+        "qa": lambda record: [{"video_id": "v", "frame_id": 99, "answer": "màu xanh"},
+            {"video_id": "v", "frame_id": 1, "answer": "màu xanhh"}],
+        "trake": lambda record: [],
+    }
+    report = evaluate_competition(tmp_path, runners)
+    assert report["qa"]["answer_contained@5"] == 0
+    assert report["queries"]["qa"][0]["answer_contained_rank"] is None
