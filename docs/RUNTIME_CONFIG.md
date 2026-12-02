@@ -55,6 +55,7 @@ The Question Answering subsystem provides grounded answer synthesis over retriev
 |---|---|---|---|---|
 | `SEARCH_ENABLE_OCR` | boolean | `true` | `true`, `false` | Toggles loading of `VIDEO_PROCESSED_ROOT/ocr/*.json` and lexical OCR score fusion. |
 | `SEARCH_ENABLE_ASR` | boolean | `true` | `true`, `false` | Toggles loading of `VIDEO_PROCESSED_ROOT/asr/*.json` and lexical ASR score fusion. |
+| `SEARCH_TEXT_SCORING` | string | `legacy` | `legacy`, `v2` | OCR/ASR lexical scoring in the `qwen3_vl` backend. `legacy`: Dice/phrase overlap, hits mapped to the nearest indexed frame. `v2`: BM25 over syllables, bigrams and digit joins with IDF (no stopwords; overlays down-weighted), accent-tolerant matching, OCR mapped to its own indexed frame and ASR to every indexed frame within the segment ±2 s. Changes ranking; compare with `evaluate --competition --compare` before enabling. |
 | `OCR_BACKEND` | string | `auto` | `auto`, `paddleocr`, `tesseract`, `easyocr` | Ingestion engine selector. `auto` probes CUDA and PaddleOCR, falling back to Tesseract. |
 | `OCR_CPU_BACKEND` | string | `tesseract` | `tesseract`, `easyocr` | Ingestion engine when running without GPU acceleration. |
 | `OCR_GPU_BACKEND` | string | `paddleocr` | `paddleocr` | Ingestion engine when running on CUDA-equipped hosts. |

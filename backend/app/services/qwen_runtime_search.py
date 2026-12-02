@@ -21,12 +21,9 @@ SigLIP2 remains available only as explicit legacy mode.
 from __future__ import annotations
 
 import bisect
-import functools
 import os
-import re
 import threading
 import time
-import unicodedata
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
@@ -38,14 +35,24 @@ from backend.app.embeddings.qwen3_vl import (
     resolve_model_dir,
     weights_available,
 )
+from backend.app.retrieval.text_bm25 import TextEvidenceIndex
 from backend.app.retrieval.trake_paths import (
     TrakePathConfig,
     fill_missing_frames,
     rank_trake_alignments,
 )
-from backend.app.video.frame_index import load_current_frame_index
+from backend.app.retrieval.vi_text import (  # noqa: F401  (re-exported)
+    fold_diacritics,
+    normalize_text,
+    syllables,
+    unify_tone_placement,
+)
+from backend.app.services.qa_answer_synthesizer import (
+    QAAnswerResult,
+    QAAnswerSynthesizer,
+)
 from backend.app.services.video_source import video_url_for
-from backend.app.services.qa_answer_synthesizer import QAAnswerResult, QAAnswerSynthesizer
+from backend.app.video.frame_index import load_current_frame_index
 
 VISUAL_FUSION_WEIGHT = 0.70
 OCR_FUSION_WEIGHT = 0.18
@@ -97,39 +104,8 @@ def trake_config_from_env() -> TrakePathConfig:
 QWEN_BACKEND_NAMES = {"qwen3_vl", "qwen3_vl_embedding_2b", "qwen3-vl-embedding-2b"}
 
 
-def normalize_text(value: str) -> str:
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", value or "")).strip().casefold()
-
-
-_TONE_MARKS = "\u0300\u0301\u0303\u0309\u0323"
-# Old ("hoà", "thuỷ") and new ("hòa", "thủy") tone placement in open
-# oa/oe/uy syllables are the same word; NFC keeps them distinct. Move the tone
-# onto the final vowel so both spellings share one form.
-_OLD_NEW_TONE = re.compile(rf"(o)([{_TONE_MARKS}])([ae])$|(u)([{_TONE_MARKS}])(y)$")
-
-
-def _unify_tone_placement(token: str) -> str:
-    decomposed = unicodedata.normalize("NFD", token)
-    moved = _OLD_NEW_TONE.sub(
-        lambda m: (m.group(1) or m.group(4)) + (m.group(3) or m.group(6)) + (m.group(2) or m.group(5)),
-        decomposed,
-    )
-    return unicodedata.normalize("NFC", moved)
-
-
-@functools.lru_cache(maxsize=65536)
-def fold_diacritics(token: str) -> str:
-    """Strip Vietnamese diacritics (``đ`` -> ``d``) for accent-insensitive matching."""
-    decomposed = unicodedata.normalize("NFD", token.replace("đ", "d"))
-    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-
-
 def content_tokens(value: str) -> list[str]:
-    tokens = (
-        _unify_tone_placement(token)
-        for token in re.findall(r"[\w]+", normalize_text(value), flags=re.UNICODE)
-    )
-    return [token for token in tokens if token not in _STOPWORDS]
+    return [token for token in syllables(value) if token not in _STOPWORDS]
 
 
 def prepare_lexical_record(tokens: list[str]) -> dict[str, Any]:
@@ -252,6 +228,49 @@ def nearest_uid(timeline, video_id: str, timestamp: float) -> Optional[str]:
     return min(options, key=lambda item: abs(item[0] - float(timestamp)))[1]
 
 
+ASR_SPAN_PAD_S = 2.0
+
+
+def build_frame_lookup(payloads: Mapping[str, dict[str, Any]]) -> dict[tuple[str, int], str]:
+    """(video_id, source frame index) -> indexed frame uid."""
+    lookup = {}
+    for uid, payload in payloads.items():
+        index = payload.get("source_frame_index_zero_based")
+        if index is not None:
+            lookup[(str(payload["video_id"]), int(index))] = uid
+    return lookup
+
+
+def span_uids(timeline, video_id: str, start: float, end: float) -> list[str]:
+    """Indexed frame uids of ``video_id`` with start <= timestamp <= end."""
+    values = timeline.get(video_id)
+    if not values:
+        return []
+    low = bisect.bisect_left(values, (float(start), ""))
+    high = bisect.bisect_right(values, (float(end), "\uffff"))
+    return [uid for _, uid in values[low:high]]
+
+
+def text_record_uids(record: dict[str, Any], timeline, frame_lookup) -> list[str]:
+    """Frames a text record supports (``SEARCH_TEXT_SCORING=v2``).
+
+    OCR: its own frame when that frame is indexed. ASR: every indexed frame
+    within the segment padded by ``ASR_SPAN_PAD_S``. Otherwise the indexed
+    frame nearest to the record's timestamp.
+    """
+    video_id = record["video_id"]
+    if record.get("source_index") is not None:
+        uid = frame_lookup.get((video_id, int(record["source_index"])))
+        if uid is not None:
+            return [uid]
+    if record.get("start") is not None and record.get("end") is not None:
+        uids = span_uids(timeline, video_id, record["start"] - ASR_SPAN_PAD_S, record["end"] + ASR_SPAN_PAD_S)
+        if uids:
+            return uids
+    uid = nearest_uid(timeline, video_id, record["timestamp_seconds"])
+    return [] if uid is None else [uid]
+
+
 def _best_text_evidence(
     hits: list[tuple[str, tuple[float, str]]],
     payloads: Mapping[str, dict[str, Any]],
@@ -313,6 +332,10 @@ class QwenRuntimeSearch:
         self.enable_ocr = enable_ocr and os.getenv("SEARCH_ENABLE_OCR", "true").lower() == "true"
         self.enable_asr = enable_asr and os.getenv("SEARCH_ENABLE_ASR", "true").lower() == "true"
         self.trake_config = trake_config_from_env()
+        self.text_scoring = os.getenv("SEARCH_TEXT_SCORING", "legacy").strip().lower()
+        if self.text_scoring not in ("legacy", "v2"):
+            raise ValueError(f"SEARCH_TEXT_SCORING must be legacy or v2, not {self.text_scoring!r}")
+        self._text_indexes: dict[str, TextEvidenceIndex] = {}
         self.encoder_factory = encoder_factory or (
             lambda: Qwen3VlLocalEmbedder(model_dir=self.model_dir, instruction=self.instruction)
         )
@@ -365,6 +388,8 @@ class QwenRuntimeSearch:
                     text = row.get("normalized_text") or row.get("raw_text", "")
                     timestamp = float(row.get("timestamp_seconds") or 0.0)
                     raw = row.get("raw_text", "")
+                    source_index = row.get("source_frame_index_zero_based")
+                    extra = {"source_index": None if source_index is None else int(source_index)}
                 else:
                     text = (
                         row.get("normalized_transcript")
@@ -375,6 +400,7 @@ class QwenRuntimeSearch:
                     end = float(row.get("end_seconds") or 0.0)
                     timestamp = (start + end) / 2.0
                     raw = row.get("raw_transcript") or row.get("raw_text", "")
+                    extra = {"start": start, "end": end}
                 normalized = normalize_text(text)
                 rows.append({
                     "video_id": str(row.get("video_id", "")),
@@ -382,6 +408,7 @@ class QwenRuntimeSearch:
                     "text": normalized,
                     "raw_text": raw,
                     **prepare_lexical_record(content_tokens(normalized)),
+                    **extra,
                 })
         return rows
 
@@ -411,6 +438,14 @@ class QwenRuntimeSearch:
                 self._ocr_records = self._load_evidence_rows(self._ocr_root(), "ocr")
             if self.enable_asr:
                 self._asr_records = self._load_evidence_rows(self._asr_root(), "asr")
+            if self.text_scoring == "v2":
+                frame_lookup = build_frame_lookup(payloads)
+                for kind, records in (("ocr", self._ocr_records), ("asr", self._asr_records)):
+                    for record in records:
+                        record["uids"] = text_record_uids(record, self._timeline, frame_lookup)
+                    self._text_indexes[kind] = TextEvidenceIndex(
+                        syllables(record["text"]) for record in records
+                    )
 
     def status(self) -> dict[str, Any]:
         from backend.app.services.video_source import video_url_for
@@ -464,7 +499,9 @@ class QwenRuntimeSearch:
         except Exception as exc:
             return {"ready": False, "reason": f"invalid search artifacts: {type(exc).__name__}"}
 
-    def _top_text_hits(self, query: str, records: list[dict[str, Any]], limit: int = 500):
+    def _top_text_hits(self, query: str, records: list[dict[str, Any]], limit: int = 500, kind: str = ""):
+        if self.text_scoring == "v2" and kind in self._text_indexes:
+            return self._top_text_hits_v2(query, records, kind, limit)
         query_tokens = content_tokens(query)
         query_set = set(query_tokens)
         best: dict[str, tuple[float, str]] = {}
@@ -475,6 +512,15 @@ class QwenRuntimeSearch:
             uid = nearest_uid(self._timeline, row["video_id"], row["timestamp_seconds"])
             if uid is not None and (uid not in best or score > best[uid][0]):
                 best[uid] = (score, row["raw_text"])
+        return sorted(best.items(), key=lambda item: (-item[1][0], item[0]))[:limit]
+
+    def _top_text_hits_v2(self, query: str, records: list[dict[str, Any]], kind: str, limit: int):
+        best: dict[str, tuple[float, str]] = {}
+        for doc_id, score in self._text_indexes[kind].search(syllables(query)).items():
+            record = records[doc_id]
+            for uid in record["uids"]:
+                if uid not in best or score > best[uid][0]:
+                    best[uid] = (score, record["raw_text"])
         return sorted(best.items(), key=lambda item: (-item[1][0], item[0]))[:limit]
 
     @staticmethod
@@ -506,8 +552,8 @@ class QwenRuntimeSearch:
             if payload is not None:
                 visual.append((uid, float(hit["score"])))
 
-        ocr = self._top_text_hits(query, self._ocr_records) if self.enable_ocr else []
-        asr = self._top_text_hits(query, self._asr_records) if self.enable_asr else []
+        ocr = self._top_text_hits(query, self._ocr_records, kind="ocr") if self.enable_ocr else []
+        asr = self._top_text_hits(query, self._asr_records, kind="asr") if self.enable_asr else []
 
         all_uids = {uid for uid, _ in visual} | {uid for uid, _ in ocr} | {uid for uid, _ in asr}
         visual_map = dict(visual)

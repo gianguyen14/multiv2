@@ -663,3 +663,45 @@ def test_lexical_cross_accent_matching_is_one_to_one():
     assert lexical_score("bán bạn bàn", "ban xe") == lexical_score("ban xe", "bán bạn bàn")
     # An unaccented query token still matches one accented text token.
     assert lexical_score("ban", "bán bạn") == 2.0 * 1 / (1 + 2)
+
+
+def test_text_record_uids_maps_ocr_frame_and_asr_span():
+    from backend.app.services.qwen_runtime_search import (
+        build_frame_lookup,
+        build_timeline,
+        span_uids,
+        text_record_uids,
+    )
+
+    payloads = {f"V:{i}": {"video_id": "V", "source_frame_index_zero_based": i * 25,
+                           "timestamp_seconds": float(i * 10)} for i in range(6)}
+    timeline = build_timeline(payloads)
+    lookup = build_frame_lookup(payloads)
+    assert span_uids(timeline, "V", 9.0, 31.0) == ["V:1", "V:2", "V:3"]
+    ocr = {"video_id": "V", "timestamp_seconds": 49.0, "source_index": 50}
+    assert text_record_uids(ocr, timeline, lookup) == ["V:2"]
+    unindexed = {"video_id": "V", "timestamp_seconds": 49.0, "source_index": 51}
+    assert text_record_uids(unindexed, timeline, lookup) == ["V:5"]
+    asr = {"video_id": "V", "timestamp_seconds": 15.0, "start": 9.5, "end": 21.0}
+    assert text_record_uids(asr, timeline, lookup) == ["V:1", "V:2"]
+    gap = {"video_id": "V", "timestamp_seconds": 14.0, "start": 13.0, "end": 15.0}
+    assert text_record_uids(gap, timeline, lookup) == ["V:1"]
+
+
+def test_text_scoring_v2_flag(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_TEXT_SCORING", "v2")
+    model_dir = _touch_model(tmp_path / "model")
+    provider = _search(runtime, model_dir, "x")
+    results = provider.handle({"query_type": "kis", "query": "biển số 50H-12345", "top_k": 6})
+    ocr_hit = next(row for row in results if row["ocr_score"] > 0.0)
+    assert ocr_hit["frame_uid"] == _canonical_uid(1)
+    asr_rows = provider.handle({"query_type": "kis", "query": "anh ta đang nói chuyện", "top_k": 6})
+    asr_uids = {row["frame_uid"] for row in asr_rows if row["asr_score"] > 0.0}
+    # ASR segment 25-35 s, padded 2 s -> only the frame at 30 s.
+    assert asr_uids == {_canonical_uid(3)}
+
+
+def test_text_scoring_rejects_unknown_mode(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_TEXT_SCORING", "bm99")
+    with pytest.raises(ValueError, match="SEARCH_TEXT_SCORING"):
+        _search(runtime, _touch_model(tmp_path / "model"), "x")
