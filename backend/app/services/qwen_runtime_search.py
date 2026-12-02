@@ -35,6 +35,11 @@ from backend.app.embeddings.qwen3_vl import (
     resolve_model_dir,
     weights_available,
 )
+from backend.app.retrieval.dense_refine import (
+    dense_refine_config_from_env,
+    refine_rows,
+    refine_trake_frames,
+)
 from backend.app.retrieval.fusion_ranking import (
     DEFAULT_WEIGHTS,
     boost_neighbors,
@@ -339,6 +344,7 @@ class QwenRuntimeSearch:
         self.enable_asr = enable_asr and os.getenv("SEARCH_ENABLE_ASR", "true").lower() == "true"
         self.trake_config = trake_config_from_env()
         self.ranking_config = ranking_config_from_env()
+        self.dense_config = dense_refine_config_from_env()
         self.text_scoring = os.getenv("SEARCH_TEXT_SCORING", "legacy").strip().lower()
         if self.text_scoring not in ("legacy", "v2"):
             raise ValueError(f"SEARCH_TEXT_SCORING must be legacy or v2, not {self.text_scoring!r}")
@@ -534,6 +540,24 @@ class QwenRuntimeSearch:
     def _minmax(values: list[float]) -> list[float]:
         return normalize_visual(values)
 
+    def _dense_available(self) -> bool:
+        return self.dense_config.enabled and hasattr(self._encoder, "encode_images")
+
+    def _decode_window(self, video_id: str, start_s: float, end_s: float):
+        from backend.app.services.video_source import resolve_video_path
+        from backend.app.video.frame_neighborhood import sample_time_window
+
+        return sample_time_window(resolve_video_path(video_id), start_s, end_s, self.dense_config.sample_fps)
+
+    def _encode_images(self, images):
+        return self._encoder.encode_images(images, self._dimension)
+
+    def _dense_refine(self, query: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self._dense_available() or not rows:
+            return rows
+        vector = self._encoder.encode_query(query, self._dimension)
+        return refine_rows(rows, vector, self._decode_window, self._encode_images, self.dense_config)
+
     def search_single(
         self, query: str, top_k: int = 100, *, diversify: bool = True
     ) -> list[dict[str, Any]]:
@@ -652,7 +676,30 @@ class QwenRuntimeSearch:
             raise ValueError(
                 "TRAKE: no single video covers every event in increasing frame order"
             )
-        return [self._trake_row(path, rank) for rank, path in enumerate(paths, 1)]
+        rows = [self._trake_row(path, rank) for rank, path in enumerate(paths, 1)]
+        if self._dense_available():
+            vectors = [self._encoder.encode_query(event, self._dimension) for event in events]
+            for row, path in zip(rows[: self.dense_config.max_rows], paths):
+                self._dense_refine_trake(row, path, vectors)
+        return rows
+
+    def _dense_refine_trake(self, row: dict[str, Any], path, vectors) -> None:
+        frames = [
+            (int(item["frame_id"]), int(item["source_frame_index_zero_based"]), item.get("timestamp_seconds"))
+            if item is not None else (0, 0, None)
+            for item in path.rows
+        ]
+        refined = refine_trake_frames(
+            path.video_id, vectors, frames, self._decode_window, self._encode_images, self.dense_config
+        )
+        frame_ids = fill_missing_frames(
+            [None if item is None else refined[index][0] for index, item in enumerate(path.rows)]
+        )
+        row["indexed_frame_ids"] = row["frame_ids"]
+        row["frame_ids"] = frame_ids
+        row["frame_id"] = frame_ids[0]
+        row["events"] = [{"frame_id": frame_id} for frame_id in frame_ids]
+        row["dense_refined"] = row["indexed_frame_ids"] != frame_ids
 
     @staticmethod
     def _trake_row(path, rank: int) -> dict[str, Any]:
@@ -710,7 +757,7 @@ class QwenRuntimeSearch:
             query = request.get("query", "")
             if not isinstance(query, str) or not query.strip():
                 raise ValueError("query is required")
-            results = self.search_single(query, top_k=top_k)
+            results = self._dense_refine(query, self.search_single(query, top_k=top_k))
             if query_type == "qa":
                 remote_limit = self.answer_synthesizer.remote_top_n
                 for rank, row in enumerate(results, 1):

@@ -719,3 +719,66 @@ def test_ranking_options_apply_to_kis_but_not_trake_pools(runtime, tmp_path, mon
     assert len(provider.search_single("t0", top_k=6, diversify=False)) == 6
     trake = provider.handle({"query_type": "trake", "events": ["t0", "t2"], "top_k": 5})
     assert trake[0]["frame_ids"] == [0, 2]
+
+
+class _ImageStubEncoder(StubEncoder):
+    def encode_images(self, images, dimension):
+        out = np.zeros((len(images), dimension), dtype=np.float32)
+        for row, image in enumerate(images):
+            out[row, image % dimension] = 1.0
+        return out
+
+
+def test_dense_refine_moves_kis_and_trake_frames(runtime, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("SEARCH_DENSE_REFINE", "true")
+    root, _, _ = runtime
+    provider = QwenRuntimeSearch(
+        processed_root=root,
+        model_dir=_touch_model(tmp_path / "model"),
+        encoder_factory=lambda: _ImageStubEncoder(4),
+    )
+    # One dense frame per second; only the frame at 12 s matches query "t0"
+    # (axis 0). The keyframe at 10 s searches [6 s, 14 s] and must move there.
+    dense = [SimpleNamespace(source_frame_index_zero_based=i, timestamp_seconds=float(i), image=(0 if i == 12 else 1))
+             for i in range(60)]
+    monkeypatch.setattr(provider, "_decode_window",
+        lambda video_id, start, end: [f for f in dense if start <= f.timestamp_seconds <= end])
+    provider._initialize()
+    rows = provider.search_single("t1", top_k=3)
+    assert rows[0]["frame_uid"] == _canonical_uid(1)
+    refined = provider._dense_refine("t0", [dict(rows[0], visual_score=0.0)])
+    assert refined[0]["dense_refined"] is True and refined[0]["frame_id"] == 12
+    assert refined[0]["indexed_frame_id"] == 1
+    trake = provider.handle({"query_type": "trake", "events": ["t0", "t2"], "top_k": 2})
+    assert trake[0]["frame_ids"] == sorted(trake[0]["frame_ids"])
+    assert "indexed_frame_ids" in trake[0]
+
+
+def test_dense_refine_is_off_by_default(runtime, tmp_path):
+    provider = QwenRuntimeSearch(
+        processed_root=runtime[0],
+        model_dir=_touch_model(tmp_path / "model"),
+        encoder_factory=lambda: _ImageStubEncoder(4),
+    )
+    rows = provider.handle({"query_type": "kis", "query": "t0", "top_k": 2})
+    assert all("dense_refined" not in row for row in rows)
+
+
+def test_qwen_embedder_encode_images_truncates_and_normalises():
+    import torch
+
+    from backend.app.embeddings.qwen3_vl import Qwen3VlLocalEmbedder
+
+    class FakeEmbedder:
+        def process(self, inputs, normalize=False):
+            assert all("image" in item and "instruction" not in item for item in inputs)
+            return torch.tensor([[3.0, 4.0, 9.0], [0.0, 2.0, 9.0]])
+
+    embedder = Qwen3VlLocalEmbedder(model_dir="unused")
+    embedder._embedder = FakeEmbedder()
+    vectors = embedder.encode_images(["a", "b"], 2)
+    assert vectors.shape == (2, 2) and vectors.dtype == np.float32
+    assert np.allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
+    assert embedder.encode_images([], 2).shape == (0, 2)

@@ -146,6 +146,32 @@ class Qwen3VlLocalEmbedder:
             )
         return vector
 
+    def encode_images(self, images, dimension: int) -> np.ndarray:
+        """Return float32 (n, ``dimension``) L2-normalised image embeddings.
+
+        Used only by opt-in dense refinement (``SEARCH_DENSE_REFINE``). Images
+        go through the official embedder without the query instruction, the
+        document side of the same contract; validate against the packed DB's
+        keyframe vectors before enabling in production.
+        """
+        import torch
+
+        self._ensure_loaded()
+        dimension = int(dimension)
+        if dimension <= 0:
+            raise ValueError("dimension must be positive")
+        images = list(images)
+        if not images:
+            return np.zeros((0, dimension), dtype=np.float32)
+        embedder = self._embedder
+        assert embedder is not None, "embedder must be loaded"
+        full = embedder.process([{"image": image} for image in images], normalize=False)
+        vectors = full[:, :dimension].detach().cpu().to(torch.float32).numpy()
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        if not np.all(np.isfinite(norms)) or np.any(norms <= 0.0):
+            raise RuntimeError("Invalid image embedding norm")
+        return (vectors / norms).astype(np.float32, copy=False)
+
     def encode_text(self, texts, dimension: int):
         """Batch convenience used by tests/alternate callers."""
         vectors = [self.encode_query(text, dimension) for text in texts]

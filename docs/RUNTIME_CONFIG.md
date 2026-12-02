@@ -66,6 +66,10 @@ The Question Answering subsystem provides grounded answer synthesis over retriev
 | `SEARCH_DIVERSIFY_EARLY_CUTOFF` | integer | `20` | `>= 0` | Rank up to which `SEARCH_PER_VIDEO_EARLY` applies. |
 | `SEARCH_PER_VIDEO_EARLY` | integer | `0` | `0` (off) or count | Max results per video within the early cutoff. |
 | `SEARCH_PER_VIDEO_LATE` | integer | `0` | `0` (off) or count | Max results per video after the early cutoff. |
+| `SEARCH_DENSE_REFINE` | boolean | `false` | `true`, `false` | `qwen3_vl` local dense refinement: decode the raw video around the top results, embed those frames with Qwen3-VL and move each result (and each TRAKE event, kept in order) to the best-matching frame. Ranking is unchanged; moved rows keep `indexed_frame_id(s)`. Needs `VIDEO_SOURCE_DIR` or `VIDEO_SOURCE_URL_TEMPLATE`; heavy on CPU, intended for GPU hosts. Validate image embeddings against the packed DB before enabling. |
+| `SEARCH_DENSE_WINDOW_S` | float | `4.0` | `> 0` | Seconds searched on each side of a result. |
+| `SEARCH_DENSE_FPS` | float | `6.0` | `> 0` | Frames sampled per second inside the window. |
+| `SEARCH_DENSE_MAX_ROWS` | integer | `10` | `>= 1` | Results (KIS/Q&A rows or TRAKE alignments) refined per query. |
 | `OCR_BACKEND` | string | `auto` | `auto`, `paddleocr`, `tesseract`, `easyocr` | Ingestion engine selector. `auto` probes CUDA and PaddleOCR, falling back to Tesseract. |
 | `OCR_CPU_BACKEND` | string | `tesseract` | `tesseract`, `easyocr` | Ingestion engine when running without GPU acceleration. |
 | `OCR_GPU_BACKEND` | string | `paddleocr` | `paddleocr` | Ingestion engine when running on CUDA-equipped hosts. |
