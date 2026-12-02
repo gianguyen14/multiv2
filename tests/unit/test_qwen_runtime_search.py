@@ -782,3 +782,45 @@ def test_qwen_embedder_encode_images_truncates_and_normalises():
     assert vectors.shape == (2, 2) and vectors.dtype == np.float32
     assert np.allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
     assert embedder.encode_images([], 2).shape == (0, 2)
+
+
+def test_qa_span_mode_answers_from_best_evidence(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_EXTRACTIVE_MODE", "span")
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    rows = provider.handle({"query_type": "qa", "query": "Biển số xe là gì?", "top_k": 6})
+    ocr_row = next(row for row in rows if row["ocr_score"] > 0.0)
+    assert "50H" in ocr_row["answer"] and ocr_row["answer_backend"] == "extractive"
+
+
+def test_qa_mode_rejects_unknown_value(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_EXTRACTIVE_MODE", "llm")
+    with pytest.raises(ValueError, match="QA_EXTRACTIVE_MODE"):
+        _search(runtime, _touch_model(tmp_path / "model"), "x")
+
+
+def test_qa_decompose_searches_with_question_variant(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_QA_DECOMPOSE", "true")
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    provider._initialize()
+    seen = []
+    original = provider._encoder.encode_query
+
+    def spy(query, dimension):
+        seen.append(query)
+        return original(query, dimension)
+
+    provider._encoder.encode_query = spy
+    provider.handle({"query_type": "qa", "query": "Biển số xe t2 là gì?", "top_k": 3})
+    assert seen == ["Biển số xe t2 là gì?", "Biển số xe t2"]
+    seen.clear()
+    provider.handle({"query_type": "kis", "query": "Biển số xe t2 là gì?", "top_k": 3})
+    assert seen == ["Biển số xe t2 là gì?"]
+
+
+def test_search_variants_keep_best_visual_score_per_frame(runtime, tmp_path):
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    single = {row["frame_uid"]: row["visual_score"] for row in provider.search_single("t0", top_k=6)}
+    merged = {row["frame_uid"]: row["visual_score"]
+              for row in provider.search_single("t0", top_k=6, variants=["t2"])}
+    assert single[_canonical_uid(0)] == 1.0 and single[_canonical_uid(2)] == 0.0
+    assert merged[_canonical_uid(0)] == 1.0 and merged[_canonical_uid(2)] == 1.0

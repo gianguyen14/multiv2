@@ -48,6 +48,8 @@ from backend.app.retrieval.fusion_ranking import (
     normalize_visual,
     ranking_config_from_env,
 )
+from backend.app.retrieval.qa_extractive import best_evidence_span
+from backend.app.retrieval.qa_query_decomposition import QAQueryDecomposer
 from backend.app.retrieval.text_bm25 import TextEvidenceIndex
 from backend.app.retrieval.trake_paths import (
     TrakePathConfig,
@@ -345,6 +347,10 @@ class QwenRuntimeSearch:
         self.trake_config = trake_config_from_env()
         self.ranking_config = ranking_config_from_env()
         self.dense_config = dense_refine_config_from_env()
+        self.qa_decompose = os.getenv("SEARCH_QA_DECOMPOSE", "false").lower() == "true"
+        self.qa_extractive_mode = os.getenv("QA_EXTRACTIVE_MODE", "legacy").strip().lower()
+        if self.qa_extractive_mode not in ("legacy", "span"):
+            raise ValueError(f"QA_EXTRACTIVE_MODE must be legacy or span, not {self.qa_extractive_mode!r}")
         self.text_scoring = os.getenv("SEARCH_TEXT_SCORING", "legacy").strip().lower()
         if self.text_scoring not in ("legacy", "v2"):
             raise ValueError(f"SEARCH_TEXT_SCORING must be legacy or v2, not {self.text_scoring!r}")
@@ -559,12 +565,15 @@ class QwenRuntimeSearch:
         return refine_rows(rows, vector, self._decode_window, self._encode_images, self.dense_config)
 
     def search_single(
-        self, query: str, top_k: int = 100, *, diversify: bool = True
+        self, query: str, top_k: int = 100, *, diversify: bool = True,
+        variants: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Runs one text query; defaults reproduce the verified runtime semantics.
 
         ``diversify`` applies the optional temporal NMS / per-video quotas;
         TRAKE turns it off because alignment needs nearby frames.
+        ``variants`` are extra phrasings of the same need; each channel keeps a
+        frame's best score over the query and its variants.
         """
         self._initialize()
         bundle = self._bundle
@@ -572,20 +581,20 @@ class QwenRuntimeSearch:
         dimension = self._dimension
         assert dimension is not None
 
-        vector = self._encoder.encode_query(query, dimension)
+        phrasings = list(dict.fromkeys([query, *(v for v in (variants or []) if v and v.strip())]))
         recall_k = min(max(top_k * 2, 200), int(bundle.index.index.ntotal))
-        hits = bundle.index.search(vector, recall_k)
-
         payloads = bundle.resolver.payloads
-        visual = []
-        for hit in hits:
-            uid = str(hit["frame_id"])
-            payload = payloads.get(uid)
-            if payload is not None:
-                visual.append((uid, float(hit["score"])))
+        best_visual: dict[str, float] = {}
+        for phrasing in phrasings:
+            vector = self._encoder.encode_query(phrasing, dimension)
+            for hit in bundle.index.search(vector, recall_k):
+                uid = str(hit["frame_id"])
+                if uid in payloads and float(hit["score"]) > best_visual.get(uid, float("-inf")):
+                    best_visual[uid] = float(hit["score"])
+        visual = sorted(best_visual.items(), key=lambda item: (-item[1], item[0]))
 
-        ocr = self._top_text_hits(query, self._ocr_records, kind="ocr") if self.enable_ocr else []
-        asr = self._top_text_hits(query, self._asr_records, kind="asr") if self.enable_asr else []
+        ocr = self._text_hits_over(phrasings, self._ocr_records, "ocr") if self.enable_ocr else []
+        asr = self._text_hits_over(phrasings, self._asr_records, "asr") if self.enable_asr else []
 
         visual_map = dict(visual)
         ocr_map = {uid: value for uid, value in ocr}
@@ -640,6 +649,33 @@ class QwenRuntimeSearch:
         for rank, row in enumerate(rows, 1):
             row["rank"] = rank
         return rows
+
+    def _text_hits_over(self, phrasings: list[str], records, kind: str):
+        if len(phrasings) == 1:
+            return self._top_text_hits(phrasings[0], records, kind=kind)
+        best: dict[str, tuple[float, str]] = {}
+        for phrasing in phrasings:
+            for uid, value in self._top_text_hits(phrasing, records, kind=kind):
+                if uid not in best or value[0] > best[uid][0]:
+                    best[uid] = value
+        return sorted(best.items(), key=lambda item: (-item[1][0], item[0]))[:500]
+
+    def _qa_variants(self, query: str) -> list[str]:
+        if not self.qa_decompose:
+            return []
+        focus = QAQueryDecomposer().decompose(query)["retrieval_query"]
+        return [focus] if focus and focus != query else []
+
+    def _qa_row_answer(self, row: dict[str, Any], query: str) -> str:
+        if self.qa_extractive_mode == "legacy":
+            return self._qa_answer(row)
+        evidences = [str(row.get(key) or "") for key in
+                     ("ocr_evidence", "asr_evidence", "video_ocr_evidence", "video_asr_evidence")]
+        answer = best_evidence_span(query, evidences)
+        row["answer_backend"] = "extractive"
+        row["answer_model"] = "none"
+        row["answer_status"] = "disabled" if answer else "no_evidence"
+        return answer
 
     @staticmethod
     def _qa_answer(row: dict[str, Any]) -> str:
@@ -757,11 +793,12 @@ class QwenRuntimeSearch:
             query = request.get("query", "")
             if not isinstance(query, str) or not query.strip():
                 raise ValueError("query is required")
-            results = self._dense_refine(query, self.search_single(query, top_k=top_k))
+            variants = self._qa_variants(query) if query_type == "qa" else []
+            results = self._dense_refine(query, self.search_single(query, top_k=top_k, variants=variants))
             if query_type == "qa":
                 remote_limit = self.answer_synthesizer.remote_top_n
                 for rank, row in enumerate(results, 1):
-                    fallback = self._qa_answer(row)
+                    fallback = self._qa_row_answer(row, query)
                     evidence = []
                     for key, label in (("ocr_evidence", "ocr"), ("asr_evidence", "asr"),
                                         ("video_ocr_evidence", "video_ocr"), ("video_asr_evidence", "video_asr")):

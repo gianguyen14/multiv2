@@ -70,6 +70,8 @@ The Question Answering subsystem provides grounded answer synthesis over retriev
 | `SEARCH_DENSE_WINDOW_S` | float | `4.0` | `> 0` | Seconds searched on each side of a result. |
 | `SEARCH_DENSE_FPS` | float | `6.0` | `> 0` | Frames sampled per second inside the window. |
 | `SEARCH_DENSE_MAX_ROWS` | integer | `10` | `>= 1` | Results (KIS/Q&A rows or TRAKE alignments) refined per query. |
+| `SEARCH_QA_DECOMPOSE` | boolean | `false` | `true`, `false` | Q&A only: also search with the question stripped of its interrogative slot (`QAQueryDecomposer`, e.g. "Biển số xe là gì?" -> "Biển số xe"); each channel keeps a frame's best score over both phrasings. Changes ranking. |
+| `QA_EXTRACTIVE_MODE` | string | `legacy` | `legacy`, `span` | Extractive Q&A answer (also the fallback for `remote_llm`). `legacy`: first 100 characters of the row's OCR (else ASR) text. `span`: the evidence segment (OCR, ASR, video-level OCR/ASR) covering the most question words, preferring segments with digits for quantity questions, trimmed to 100 characters. |
 | `OCR_BACKEND` | string | `auto` | `auto`, `paddleocr`, `tesseract`, `easyocr` | Ingestion engine selector. `auto` probes CUDA and PaddleOCR, falling back to Tesseract. |
 | `OCR_CPU_BACKEND` | string | `tesseract` | `tesseract`, `easyocr` | Ingestion engine when running without GPU acceleration. |
 | `OCR_GPU_BACKEND` | string | `paddleocr` | `paddleocr` | Ingestion engine when running on CUDA-equipped hosts. |
