@@ -21,6 +21,12 @@ Each JSONL file contains one JSON object per line.
 
 `start_frame` and `end_frame` are inclusive authoritative source-frame ordinals unless an imported dataset explicitly documents a different policy and converts it before writing this file.
 
+KIS and Q&A records may add `extra_intervals`, a list of further inclusive `[start_frame, end_frame]` windows in the same video (for example a story reported twice). A submission is correct when its frame falls in any accepted window.
+
+```json
+{"query_id":"kis-002","query":"nhiệt độ đạt 40 độ C","video_id":"L22_V001","start_frame":700,"end_frame":950,"extra_intervals":[[10500,11000]]}
+```
+
 ## Q&A
 
 ```json
@@ -38,3 +44,10 @@ Each JSONL file contains one JSON object per line.
 Events and windows are positional and must have equal non-zero lengths. Windows are inclusive.
 
 `backend.app.competition_data.load_jsonl` validates these contracts. Organizer-specific imports implement `OrganizerAdapter.convert(source_path, destination_root)` and write only this internal representation, keeping organizer parsing outside retrieval and scoring code.
+
+
+## Development ground truth (M27, three videos)
+
+`python -m tools.import_m27_dev_gt` regenerates `data/competition/ground_truth/` from the hand-labelled set in `scripts/create_m27_three_video_gt.py`. That set covers L22_V001–L22_V003 and has 19 KIS, 11 Q&A and 6 TRAKE items, with frames labelled in sequential PyAV display order at 30 fps. The command also writes 10 negative "should abstain" questions to `qa_negative.jsonl` for reference only, and a `manifest.json` with counts, a SHA-256 and the limitations.
+
+It is a development set, not a benchmark. Three videos cannot represent the corpus, and the active index must contain these videos. The coarser 12-video set in `scripts/build_m27_gt.py` is not imported because its windows are ASR-derived guesses and one TRAKE item is out of order. Replace or extend this directory with organizer ground truth through an `OrganizerAdapter` when it is available.

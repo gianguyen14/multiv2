@@ -1,5 +1,5 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -10,6 +10,9 @@ class KISGroundTruth:
     video_id: str
     start_frame: int
     end_frame: int
+    # Further accepted [start, end] windows in the same video (e.g. a story
+    # mentioned twice). Optional; scoring accepts a hit in any window.
+    extra_intervals: list[list[int]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -20,6 +23,7 @@ class QAGroundTruth:
     start_frame: int
     end_frame: int
     answers: list[str]
+    extra_intervals: list[list[int]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -88,6 +92,9 @@ def _validate(record):
     if isinstance(record, (KISGroundTruth, QAGroundTruth)):
         if record.start_frame < 0 or record.end_frame < record.start_frame:
             raise ValueError("invalid frame interval")
+        for interval in record.extra_intervals:
+            if len(interval) != 2 or interval[0] < 0 or interval[1] < interval[0]:
+                raise ValueError("invalid frame interval in extra_intervals")
     if isinstance(record, QAGroundTruth) and not record.answers:
         raise ValueError("QA answers are required")
     if isinstance(record, TRAKEGroundTruth):
@@ -101,3 +108,9 @@ def _validate(record):
 class OrganizerAdapter:
     def convert(self, source_path, destination_root):
         raise NotImplementedError("implement conversion from the organizer export to internal JSONL schemas")
+
+
+def accepted_intervals(record):
+    """Every accepted inclusive [start, end] window of a KIS/Q&A record."""
+    return [(record.start_frame, record.end_frame),
+            *((int(start), int(end)) for start, end in record.extra_intervals)]

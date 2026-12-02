@@ -2,8 +2,17 @@ CUTOFFS = (1, 5, 20, 50, 100)
 
 
 def kis_r_score(submission, ground_truth):
-    return float(submission["video_id"] == ground_truth["video_id"]
-        and ground_truth["start_frame"] <= submission["frame_id"] <= ground_truth["end_frame"])
+    """1.0 when the submission's frame falls in an accepted window of the video.
+
+    ``ground_truth`` has ``start_frame``/``end_frame`` and may list further
+    accepted windows in ``extra_intervals``.
+    """
+    if submission["video_id"] != ground_truth["video_id"]:
+        return 0.0
+    windows = [(ground_truth["start_frame"], ground_truth["end_frame"]),
+               *ground_truth.get("extra_intervals", ())]
+    frame = submission["frame_id"]
+    return float(any(start <= frame <= end for start, end in windows))
 
 
 def qa_r_score(submission, ground_truth, answer_match):

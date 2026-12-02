@@ -41,10 +41,12 @@ def evaluate_competition(ground_truth_root, runners):
 
 def _scorer(kind, record):
     if kind == "kis":
-        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame}
+        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame,
+            "extra_intervals": record.extra_intervals}
         return lambda item: kis_r_score(item, truth)
     if kind == "qa":
-        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame}
+        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame,
+            "extra_intervals": record.extra_intervals}
         answers = {normalize_text(value) for value in record.answers}
         return lambda item: kis_r_score(item, truth) * float(
             normalize_text(item.get("answer", "")) in answers)
