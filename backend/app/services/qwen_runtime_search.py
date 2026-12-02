@@ -148,28 +148,48 @@ def content_tokens(value: str) -> list[str]:
 
 def prepare_lexical_record(tokens: list[str]) -> dict[str, Any]:
     """Token features used by ``_prepared_lexical_score``, built once per text."""
+    by_fold: dict[str, set[str]] = defaultdict(set)
+    for token in tokens:
+        by_fold[fold_diacritics(token)].add(token)
     return {
         "tokens": tuple(tokens),
         "token_set": frozenset(tokens),
-        # Unaccented tokens (e.g. OCR that lost its diacritics) and the folded
-        # form of every token, for accent-insensitive matching.
-        "plain_set": frozenset(t for t in tokens if fold_diacritics(t) == t),
-        "folded_set": frozenset(fold_diacritics(t) for t in tokens),
+        # Distinct text tokens grouped by their diacritic-folded form, for
+        # accent-insensitive matching (e.g. OCR that lost its diacritics).
+        "by_fold": {key: frozenset(values) for key, values in by_fold.items()},
     }
 
 
-def _token_matches(query_token: str, record: dict[str, Any]) -> bool:
-    """Exact match, or a match across a missing-diacritics side only.
+def _matched_count(query_set: set[str], record: dict[str, Any]) -> int:
+    """One-to-one count of query tokens matched in the text.
 
-    Two differently accented tokens never match ("bán" vs "bạn"); an accented
-    token matches its unaccented spelling in either direction.
+    Exact matches first. Then an accented query token may use the text's
+    unaccented spelling, and an unaccented query token may use one accented
+    text token. Each text token is consumed once, so "bán bạn bàn" cannot all
+    match a single "ban". Two differently accented tokens never match.
+    The two cross-accent cases draw on disjoint text tokens, so this greedy
+    pass yields the maximum matching.
     """
-    if query_token in record["token_set"]:
-        return True
-    folded = fold_diacritics(query_token)
-    if folded == query_token:
-        return query_token in record["folded_set"]
-    return folded in record["plain_set"]
+    token_set = record["token_set"]
+    used: set[str] = set()
+    matched = 0
+    pending = []
+    for token in sorted(query_set):
+        if token in token_set:
+            used.add(token)
+            matched += 1
+        else:
+            pending.append(token)
+    for token in pending:
+        folded = fold_diacritics(token)
+        for candidate in sorted(record["by_fold"].get(folded, ())):
+            if candidate in used:
+                continue
+            if token == folded or candidate == folded:
+                used.add(candidate)
+                matched += 1
+                break
+    return matched
 
 
 def _pair_matches(query_token: str, text_token: str) -> bool:
@@ -210,7 +230,7 @@ def _prepared_lexical_score(
     token_set = record["token_set"]
     if not query_set or not token_set:
         return 0.0
-    matched = sum(1 for token in query_set if _token_matches(token, record))
+    matched = _matched_count(query_set, record)
     if not matched:
         return 0.0
     dice = 2.0 * matched / (len(query_set) + len(token_set))

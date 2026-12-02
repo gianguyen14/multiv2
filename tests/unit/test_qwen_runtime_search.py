@@ -641,3 +641,11 @@ def test_siglip_backend_refuses_qwen_index(tmp_path):
     assert "SEARCH_BACKEND" in ready["reason"]
     with pytest.raises(RuntimeError, match="Qwen3-VL embeddings"):
         provider._initialize()
+
+
+def test_lexical_cross_accent_matching_is_one_to_one():
+    # Three accented query tokens must not all reuse the single "ban".
+    assert lexical_score("bán bạn bàn", "ban xe") < 1.0
+    assert lexical_score("bán bạn bàn", "ban xe") == lexical_score("ban xe", "bán bạn bàn")
+    # An unaccented query token still matches one accented text token.
+    assert lexical_score("ban", "bán bạn") == 2.0 * 1 / (1 + 2)
