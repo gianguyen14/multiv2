@@ -38,3 +38,23 @@ def test_resource_preflight_and_run_manifest(tmp_path):
     assert saved["run_id"] == manifest["run_id"]
     assert saved["compute"]["device"] == "cpu"
     assert "API_KEY" not in json.dumps(saved)
+
+
+def test_memory_snapshot_without_proc_meminfo_does_not_crash(monkeypatch, tmp_path):
+    from backend.app.runtime import operations
+
+    monkeypatch.setattr(operations, "MEMINFO_PATH", tmp_path / "missing")
+    snapshot = operations.memory_snapshot()
+    assert snapshot["available_ram_bytes"] is None
+    assert snapshot["process_rss_bytes"] > 0
+    assert operations.memory_guard("OCR stage")["memory_guard"] == "unavailable"
+
+
+def test_memory_snapshot_parses_proc_meminfo(monkeypatch, tmp_path):
+    from backend.app.runtime import operations
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal: 100 kB\nMemAvailable: 60 kB\nSwapTotal: 10 kB\nSwapFree: 5 kB\n")
+    monkeypatch.setattr(operations, "MEMINFO_PATH", meminfo)
+    snapshot = operations.memory_snapshot()
+    assert snapshot["total_ram_bytes"] == 102400 and snapshot["available_ram_bytes"] == 61440
