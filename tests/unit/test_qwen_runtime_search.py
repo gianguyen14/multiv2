@@ -772,8 +772,12 @@ def test_qwen_embedder_encode_images_truncates_and_normalises():
     from backend.app.embeddings.qwen3_vl import Qwen3VlLocalEmbedder
 
     class FakeEmbedder:
+        max_length = 256
+
         def process(self, inputs, normalize=False):
             assert all("image" in item and "instruction" not in item for item in inputs)
+            # HD keyframes need far more than the 256-token query budget.
+            assert self.max_length >= 2048
             return torch.tensor([[3.0, 4.0, 9.0], [0.0, 2.0, 9.0]])
 
     embedder = Qwen3VlLocalEmbedder(model_dir="unused")
@@ -782,6 +786,7 @@ def test_qwen_embedder_encode_images_truncates_and_normalises():
     assert vectors.shape == (2, 2) and vectors.dtype == np.float32
     assert np.allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
     assert embedder.encode_images([], 2).shape == (0, 2)
+    assert embedder._embedder.max_length == 256  # query budget restored
 
 
 def test_qa_span_mode_answers_from_best_evidence(runtime, tmp_path, monkeypatch):

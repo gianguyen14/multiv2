@@ -26,6 +26,10 @@ import numpy as np
 
 DEFAULT_MODEL_DIR_NAME = "Qwen3-VL-Embedding-2B"
 DEFAULT_INSTRUCTION = "Retrieve the video frame that best matches the described visual scene."
+# Token budget for image inputs: a 1280x720 keyframe alone needs ~880 tokens,
+# so the 256-token query limit would truncate it. Matches the official
+# embedder's default.
+IMAGE_MAX_LENGTH = 8192
 
 
 def resolve_model_dir(explicit: Optional[str] = None) -> Path:
@@ -165,7 +169,14 @@ class Qwen3VlLocalEmbedder:
             return np.zeros((0, dimension), dtype=np.float32)
         embedder = self._embedder
         assert embedder is not None, "embedder must be loaded"
-        full = embedder.process([{"image": image} for image in images], normalize=False)
+        query_limit = getattr(embedder, "max_length", None)
+        if query_limit is not None:
+            embedder.max_length = max(int(query_limit), IMAGE_MAX_LENGTH)
+        try:
+            full = embedder.process([{"image": image} for image in images], normalize=False)
+        finally:
+            if query_limit is not None:
+                embedder.max_length = query_limit
         vectors = full[:, :dimension].detach().cpu().to(torch.float32).numpy()
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         if not np.all(np.isfinite(norms)) or np.any(norms <= 0.0):
