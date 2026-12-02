@@ -35,6 +35,14 @@ from backend.app.embeddings.qwen3_vl import (
     resolve_model_dir,
     weights_available,
 )
+from backend.app.retrieval.fusion_ranking import (
+    DEFAULT_WEIGHTS,
+    boost_neighbors,
+    diversify_rows,
+    fuse_scores,
+    normalize_visual,
+    ranking_config_from_env,
+)
 from backend.app.retrieval.text_bm25 import TextEvidenceIndex
 from backend.app.retrieval.trake_paths import (
     TrakePathConfig,
@@ -54,9 +62,7 @@ from backend.app.services.qa_answer_synthesizer import (
 from backend.app.services.video_source import video_url_for
 from backend.app.video.frame_index import load_current_frame_index
 
-VISUAL_FUSION_WEIGHT = 0.70
-OCR_FUSION_WEIGHT = 0.18
-ASR_FUSION_WEIGHT = 0.12
+VISUAL_FUSION_WEIGHT, OCR_FUSION_WEIGHT, ASR_FUSION_WEIGHT = DEFAULT_WEIGHTS
 
 _STOPWORDS = frozenset({
     "có", "là", "và", "của", "trong", "ở", "một", "những", "cho", "để", "với",
@@ -332,6 +338,7 @@ class QwenRuntimeSearch:
         self.enable_ocr = enable_ocr and os.getenv("SEARCH_ENABLE_OCR", "true").lower() == "true"
         self.enable_asr = enable_asr and os.getenv("SEARCH_ENABLE_ASR", "true").lower() == "true"
         self.trake_config = trake_config_from_env()
+        self.ranking_config = ranking_config_from_env()
         self.text_scoring = os.getenv("SEARCH_TEXT_SCORING", "legacy").strip().lower()
         if self.text_scoring not in ("legacy", "v2"):
             raise ValueError(f"SEARCH_TEXT_SCORING must be legacy or v2, not {self.text_scoring!r}")
@@ -525,15 +532,16 @@ class QwenRuntimeSearch:
 
     @staticmethod
     def _minmax(values: list[float]) -> list[float]:
-        if not values:
-            return []
-        lo, hi = min(values), max(values)
-        if hi == lo:
-            return [1.0 if hi > 0 else 0.0 for _ in values]
-        return [(value - lo) / (hi - lo) for value in values]
+        return normalize_visual(values)
 
-    def search_single(self, query: str, top_k: int = 100) -> list[dict[str, Any]]:
-        """Runs one text query with the exact verified runtime semantics."""
+    def search_single(
+        self, query: str, top_k: int = 100, *, diversify: bool = True
+    ) -> list[dict[str, Any]]:
+        """Runs one text query; defaults reproduce the verified runtime semantics.
+
+        ``diversify`` applies the optional temporal NMS / per-video quotas;
+        TRAKE turns it off because alignment needs nearby frames.
+        """
         self._initialize()
         bundle = self._bundle
         assert bundle is not None and self._encoder is not None
@@ -555,15 +563,20 @@ class QwenRuntimeSearch:
         ocr = self._top_text_hits(query, self._ocr_records, kind="ocr") if self.enable_ocr else []
         asr = self._top_text_hits(query, self._asr_records, kind="asr") if self.enable_asr else []
 
-        all_uids = {uid for uid, _ in visual} | {uid for uid, _ in ocr} | {uid for uid, _ in asr}
         visual_map = dict(visual)
         ocr_map = {uid: value for uid, value in ocr}
         asr_map = {uid: value for uid, value in asr}
-        vnorm = dict(
-            zip(
-                (uid for uid, _ in visual),
-                self._minmax([score for _, score in visual]),
-            )
+        fused_scores = fuse_scores(
+            visual,
+            [(uid, value[0]) for uid, value in ocr],
+            [(uid, value[0]) for uid, value in asr],
+            self.ranking_config,
+        )
+        fused_scores = boost_neighbors(
+            fused_scores,
+            self._timeline,
+            {uid: str(payloads[uid]["video_id"]) for uid in fused_scores},
+            self.ranking_config,
         )
 
         # Per-video best text evidence (additive; ranking is unchanged). This
@@ -574,15 +587,10 @@ class QwenRuntimeSearch:
         video_asr = _best_text_evidence(asr, payloads)
 
         rows = []
-        for uid in all_uids:
+        for uid, fused in fused_scores.items():
             payload = payloads[uid]
             ocr_score, ocr_text = ocr_map.get(uid, (0.0, ""))
             asr_score, asr_text = asr_map.get(uid, (0.0, ""))
-            fused = (
-                VISUAL_FUSION_WEIGHT * vnorm.get(uid, 0.0)
-                + OCR_FUSION_WEIGHT * ocr_score
-                + ASR_FUSION_WEIGHT * asr_score
-            )
             source_index = int(payload["source_frame_index_zero_based"])
             row = {
                 "video_id": payload["video_id"],
@@ -601,7 +609,10 @@ class QwenRuntimeSearch:
             _attach_video_evidence(row, video_ocr, video_asr, payloads)
             rows.append(row)
         rows.sort(key=lambda row: (-row["score"], row["video_id"], row["frame_id"]))
-        rows = rows[: int(top_k)]
+        if diversify:
+            rows = diversify_rows(rows, self.ranking_config, int(top_k))
+        else:
+            rows = rows[: int(top_k)]
         for rank, row in enumerate(rows, 1):
             row["rank"] = rank
         return rows
@@ -633,7 +644,7 @@ class QwenRuntimeSearch:
             raise ValueError("TRAKE requires a non-empty ordered events list")
 
         per_event = [
-            self.search_single(event, top_k=max(TRAKE_EVENT_POOL, top_k))
+            self.search_single(event, top_k=max(TRAKE_EVENT_POOL, top_k), diversify=False)
             for event in events
         ]
         paths = rank_trake_alignments(per_event, self.trake_config, limit=int(top_k))

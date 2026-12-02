@@ -56,6 +56,16 @@ The Question Answering subsystem provides grounded answer synthesis over retriev
 | `SEARCH_ENABLE_OCR` | boolean | `true` | `true`, `false` | Toggles loading of `VIDEO_PROCESSED_ROOT/ocr/*.json` and lexical OCR score fusion. |
 | `SEARCH_ENABLE_ASR` | boolean | `true` | `true`, `false` | Toggles loading of `VIDEO_PROCESSED_ROOT/asr/*.json` and lexical ASR score fusion. |
 | `SEARCH_TEXT_SCORING` | string | `legacy` | `legacy`, `v2` | OCR/ASR lexical scoring in the `qwen3_vl` backend. `legacy`: Dice/phrase overlap, hits mapped to the nearest indexed frame. `v2`: BM25 over syllables, bigrams and digit joins with IDF (no stopwords; overlays down-weighted), accent-tolerant matching, OCR mapped to its own indexed frame and ASR to every indexed frame within the segment ±2 s. Changes ranking; compare with `evaluate --competition --compare` before enabling. |
+| `SEARCH_FUSION` | string | `linear` | `linear`, `rrf` | `qwen3_vl` score fusion. `linear`: weighted sum over min-max visual and OCR/ASR scores. `rrf`: weighted reciprocal rank fusion of the three channels. Changes ranking. |
+| `SEARCH_FUSION_WEIGHTS` | string | `0.70,0.18,0.12` | three floats | Visual, OCR and ASR weights (linear weights or RRF channel weights). Changes ranking. |
+| `SEARCH_RRF_K` | float | `60` | `> 0` | RRF rank constant. |
+| `SEARCH_VISUAL_RANGE_FLOOR` | float | `0` | `>= 0` | Lower bound on the min-max range of visual scores, so a flat (weak) recall set is not stretched to 1.0. Changes ranking. |
+| `SEARCH_NEIGHBOR_BOOST` | float | `0` | `>= 0` | Adds `boost * score / d` to candidates `d` indexed frames away in the same video. Changes ranking. |
+| `SEARCH_NEIGHBOR_WINDOW` | integer | `2` | `>= 1` | Neighbour distance (indexed frames) for the boost. |
+| `SEARCH_DIVERSIFY_GAP_S` | float | `0` | `0` (off) or seconds | KIS/Q&A temporal NMS: drop a result within this many seconds of a better one in the same video. Not applied to TRAKE event pools. |
+| `SEARCH_DIVERSIFY_EARLY_CUTOFF` | integer | `20` | `>= 0` | Rank up to which `SEARCH_PER_VIDEO_EARLY` applies. |
+| `SEARCH_PER_VIDEO_EARLY` | integer | `0` | `0` (off) or count | Max results per video within the early cutoff. |
+| `SEARCH_PER_VIDEO_LATE` | integer | `0` | `0` (off) or count | Max results per video after the early cutoff. |
 | `OCR_BACKEND` | string | `auto` | `auto`, `paddleocr`, `tesseract`, `easyocr` | Ingestion engine selector. `auto` probes CUDA and PaddleOCR, falling back to Tesseract. |
 | `OCR_CPU_BACKEND` | string | `tesseract` | `tesseract`, `easyocr` | Ingestion engine when running without GPU acceleration. |
 | `OCR_GPU_BACKEND` | string | `paddleocr` | `paddleocr` | Ingestion engine when running on CUDA-equipped hosts. |

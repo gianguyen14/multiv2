@@ -705,3 +705,17 @@ def test_text_scoring_rejects_unknown_mode(runtime, tmp_path, monkeypatch):
     monkeypatch.setenv("SEARCH_TEXT_SCORING", "bm99")
     with pytest.raises(ValueError, match="SEARCH_TEXT_SCORING"):
         _search(runtime, _touch_model(tmp_path / "model"), "x")
+
+
+def test_ranking_options_apply_to_kis_but_not_trake_pools(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_FUSION", "rrf")
+    monkeypatch.setenv("SEARCH_PER_VIDEO_EARLY", "2")
+    monkeypatch.setenv("SEARCH_DIVERSIFY_EARLY_CUTOFF", "20")
+    model_dir = _touch_model(tmp_path / "model")
+    provider = _search(runtime, model_dir, "x")
+    rows = provider.handle({"query_type": "kis", "query": "t0", "top_k": 6})
+    assert len(rows) == 2  # one video, early quota 2
+    assert rows[0]["frame_uid"] == _canonical_uid(0)
+    assert len(provider.search_single("t0", top_k=6, diversify=False)) == 6
+    trake = provider.handle({"query_type": "trake", "events": ["t0", "t2"], "top_k": 5})
+    assert trake[0]["frame_ids"] == [0, 2]
