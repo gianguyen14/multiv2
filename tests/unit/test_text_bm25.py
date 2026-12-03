@@ -70,3 +70,10 @@ def test_empty_inputs():
 def test_index_of_empty_texts_does_not_divide_by_zero():
     index = TextEvidenceIndex([[], []])
     assert index.search(["x"]) == {}
+
+
+def test_plate_split_into_three_fragments_still_matches_the_joined_query():
+    from backend.app.retrieval.text_bm25 import TextEvidenceIndex
+
+    index = TextEvidenceIndex([["50h", "052", "03"], ["tin", "khac"]])
+    assert 0 in index.search(["50h05203"])

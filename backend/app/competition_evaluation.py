@@ -75,22 +75,25 @@ def _mean_report(reports):
 def compare_reports(current, baseline, *, iterations=2000, seed=0):
     """Per-kind and overall deltas with a paired bootstrap 95% CI.
 
-    Queries are paired by ``query_id`` within each kind; only queries present in
-    both reports enter the bootstrap. The overall statistic matches
-    ``final_score``: the mean of the per-kind means.
+    Queries are paired by ``query_id`` within each kind. The overall statistic
+    matches ``final_score`` (the mean of the per-kind means), so the interval is
+    only reported when every kind has the same non-empty query set in both
+    reports; otherwise it would describe different queries than the delta.
     """
     delta = {kind: current[kind]["final_score"] - baseline[kind]["final_score"]
         for kind in KINDS if kind in current and kind in baseline}
     delta["final_score"] = current["final_score"] - baseline["final_score"]
     paired = {}
+    comparable = True
     for kind in KINDS:
         old = {q["query_id"]: q["final_score"] for q in baseline.get("queries", {}).get(kind, [])}
         new = {q["query_id"]: q["final_score"] for q in current.get("queries", {}).get(kind, [])}
         shared = sorted(set(old) & set(new))
+        comparable = comparable and bool(shared) and set(old) == set(new)
         if shared:
             paired[kind] = [new[qid] - old[qid] for qid in shared]
-    if not paired:
-        return {"delta": delta}
+    if not comparable:
+        return {"delta": delta, "paired_queries": {kind: len(diffs) for kind, diffs in paired.items()}}
     rng = random.Random(seed)
     samples = []
     for _ in range(iterations):

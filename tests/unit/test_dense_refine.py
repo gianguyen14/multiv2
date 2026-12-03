@@ -111,3 +111,22 @@ def test_dense_refine_config_from_env(monkeypatch):
     monkeypatch.setenv("SEARCH_DENSE_WINDOW_S", "2.5")
     config = dense_refine_config_from_env()
     assert config.enabled is True and config.window_s == 2.5
+
+
+def test_trake_event_keeps_its_frame_when_no_sample_beats_the_index():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from backend.app.retrieval.dense_refine import (
+        DenseRefineConfig,
+        refine_trake_frames,
+    )
+
+    frames = [(100, 100, 4.0)]
+    decode = lambda video, low, high: [SimpleNamespace(source_frame_index_zero_based=90, timestamp_seconds=3.6, image=None)]
+    encode = lambda images: np.array([[0.1, 0.0]], dtype=np.float32)
+    config = DenseRefineConfig(enabled=True)
+    query = [np.array([1.0, 0.0], dtype=np.float32)]
+    assert refine_trake_frames("v", query, frames, decode, encode, config, baseline_scores=[0.9]) == frames
+    assert refine_trake_frames("v", query, frames, decode, encode, config, baseline_scores=[0.05])[0][1] == 90

@@ -56,4 +56,4 @@ python projectctl.py evaluate --competition --save-baseline eval/baselines/base.
 SEARCH_SCORING=v2 python projectctl.py evaluate --competition --compare eval/baselines/base.json --json
 ```
 
-`--compare` reports per-kind `delta`, a paired bootstrap 95% CI of the overall delta (`paired_delta_ci95`, queries paired by `query_id`), and how many queries changed. Treat a change as an improvement only when the whole CI is above zero; `--max-regression` fails the run when the overall delta drops below the given threshold.
+`--compare` reports per-kind `delta`, a paired bootstrap 95% CI of the overall delta (`paired_delta_ci95`, queries paired by `query_id`), and how many queries changed. The interval is only reported when all three kinds have the same query IDs in both reports. Treat a change as an improvement only when the whole CI is above zero; `--max-regression` fails the run when the overall delta drops below the given threshold.

@@ -324,6 +324,25 @@ def _attach_video_evidence(
         row[f"video_{prefix}_evidence"] = text
 
 
+def _trake_positions(path, positions) -> tuple[list[int], int, float | None]:
+    """(submission frame IDs, first event's source index, first event's timestamp).
+
+    ``positions`` holds (source index, timestamp) per event, ``None`` for a miss.
+    Misses are interpolated on zero-based source indices and the FrameIdPolicy
+    offset is applied afterwards, so a clamped frame is still a valid ID.
+    """
+    matched = path.matched[0]
+    offset = int(matched["frame_id"]) - int(matched["source_frame_index_zero_based"])
+    sources = fill_missing_frames([None if item is None else int(item[0]) for item in positions])
+    if positions[0] is not None:
+        timestamp = positions[0][1]
+    else:  # interpolated first event: scale a matched frame's time to the new index
+        index, timestamp = next(item for item in positions if item is not None)
+        if timestamp is not None and int(index) > 0:
+            timestamp = float(timestamp) * sources[0] / int(index)
+    return [source + offset for source in sources], sources[0], timestamp
+
+
 class QwenRuntimeSearch:
     """Serves text queries against the Qwen3-VL packed DB using runtime semantics."""
 
@@ -726,12 +745,17 @@ class QwenRuntimeSearch:
             for item in path.rows
         ]
         refined = refine_trake_frames(
-            path.video_id, vectors, frames, self._decode_window, self._encode_images, self.dense_config
+            path.video_id, vectors, frames, self._decode_window, self._encode_images, self.dense_config,
+            baseline_scores=[0.0 if item is None else float(item.get("visual_score") or 0.0) for item in path.rows],
         )
-        frame_ids = fill_missing_frames(
-            [None if item is None else refined[index][0] for index, item in enumerate(path.rows)]
+        frame_ids, source_index, timestamp = _trake_positions(
+            path, [None if item is None else refined[index][1:] for index, item in enumerate(path.rows)]
         )
+        for key in ("frame_id", "source_frame_index_zero_based", "timestamp_seconds"):
+            row[f"indexed_{key}"] = row.get(key)
         row["indexed_frame_ids"] = row["frame_ids"]
+        row["source_frame_index_zero_based"] = source_index
+        row["timestamp_seconds"] = timestamp
         row["frame_ids"] = frame_ids
         row["frame_id"] = frame_ids[0]
         row["events"] = [{"frame_id": frame_id} for frame_id in frame_ids]
@@ -740,18 +764,18 @@ class QwenRuntimeSearch:
     @staticmethod
     def _trake_row(path, rank: int) -> dict[str, Any]:
         matched = path.matched
-        # Submission frame IDs, same as KIS rows (honours FrameIdPolicy).
-        frame_ids = fill_missing_frames(
-            [None if item is None else int(item["frame_id"]) for item in path.rows]
-        )
+        frame_ids, source_index, timestamp = _trake_positions(path, [
+            None if item is None else (int(item["source_frame_index_zero_based"]), item.get("timestamp_seconds"))
+            for item in path.rows
+        ])
         first = matched[0]
         row = {
             "video_id": path.video_id,
             "frame_id": frame_ids[0],
             "frame_ids": frame_ids,
-            "source_frame_index_zero_based": int(first["source_frame_index_zero_based"]),
+            "source_frame_index_zero_based": source_index,
             "frame_uid": first["frame_uid"],
-            "timestamp_seconds": first.get("timestamp_seconds"),
+            "timestamp_seconds": timestamp,
             "score": float(path.score),
             "visual_score": float(sum(item["visual_score"] for item in matched) / len(matched)),
             "ocr_score": float(sum(item["ocr_score"] for item in matched) / len(matched)),

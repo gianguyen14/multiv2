@@ -65,3 +65,15 @@ def test_compare_reports_pairs_queries_and_bootstraps(tmp_path):
     assert result["paired_queries"] == {"kis": 2, "qa": 1, "trake": 1}
     assert result["changed_queries"]["kis"] == 2
     assert compare_reports(current, current)["paired_delta_ci95"] == [0.0, 0.0]
+
+
+def test_compare_omits_the_interval_when_query_sets_differ():
+    from backend.app.competition_evaluation import compare_reports
+
+    def report(ids, score):
+        queries = {kind: [{"query_id": i, "final_score": score} for i in ids] for kind in ("kis", "qa", "trake")}
+        return {"final_score": score, "queries": queries, **{kind: {"final_score": score} for kind in queries}}
+
+    result = compare_reports(report(["a", "b"], 1.0), report(["a"], 0.0))
+    assert "paired_delta_ci95" not in result and result["delta"]["final_score"] == 1.0
+    assert "paired_delta_ci95" in compare_reports(report(["a"], 1.0), report(["a"], 0.0))
