@@ -267,19 +267,33 @@ def test_trake_success_returns_ordered_frames(runtime, tmp_path):
     results = provider.handle(
         {"query_type": "trake", "events": ["t0", "t2"], "top_k": 5}
     )
-    assert len(results) == 1
+    assert len(results) >= 1
+    assert [row["rank"] for row in results] == list(range(1, len(results) + 1))
     row = results[0]
+    assert row["missing_events"] == []
     assert row["video_id"] == VIDEO
     assert row["frame_ids"] == [0, 2]
     assert row["frame_id"] == 0
     assert row["events"] == [{"frame_id": 0}, {"frame_id": 2}]
 
 
-def test_trake_impossible_sequence_errors(runtime, tmp_path):
+def test_trake_impossible_sequence_errors_without_misses(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("TRAKE_ALLOW_MISSES", "false")
     model_dir = _touch_model(tmp_path / "model")
     provider = _search(runtime, model_dir, "x")
     with pytest.raises(ValueError, match="no single video covers every event"):
         provider.handle({"query_type": "trake", "events": ["t0"] * 7, "top_k": 5})
+
+
+def test_trake_partial_alignment_fills_missing_events(runtime, tmp_path):
+    model_dir = _touch_model(tmp_path / "model")
+    provider = _search(runtime, model_dir, "x")
+    # Only 6 indexed frames: 7 strictly increasing events cannot all match.
+    results = provider.handle({"query_type": "trake", "events": ["t0"] * 7, "top_k": 5})
+    row = results[0]
+    assert row["missing_events"]
+    assert len(row["frame_ids"]) == 7
+    assert all(isinstance(f, int) and f >= 0 for f in row["frame_ids"])
 
 
 def _row(video, frame, score):
@@ -649,3 +663,182 @@ def test_lexical_cross_accent_matching_is_one_to_one():
     assert lexical_score("bán bạn bàn", "ban xe") == lexical_score("ban xe", "bán bạn bàn")
     # An unaccented query token still matches one accented text token.
     assert lexical_score("ban", "bán bạn") == 2.0 * 1 / (1 + 2)
+
+
+def test_text_record_uids_maps_ocr_frame_and_asr_span():
+    from backend.app.services.qwen_runtime_search import (
+        build_frame_lookup,
+        build_timeline,
+        span_uids,
+        text_record_uids,
+    )
+
+    payloads = {f"V:{i}": {"video_id": "V", "source_frame_index_zero_based": i * 25,
+                           "timestamp_seconds": float(i * 10)} for i in range(6)}
+    timeline = build_timeline(payloads)
+    lookup = build_frame_lookup(payloads)
+    assert span_uids(timeline, "V", 9.0, 31.0) == ["V:1", "V:2", "V:3"]
+    ocr = {"video_id": "V", "timestamp_seconds": 49.0, "source_index": 50}
+    assert text_record_uids(ocr, timeline, lookup) == ["V:2"]
+    unindexed = {"video_id": "V", "timestamp_seconds": 49.0, "source_index": 51}
+    assert text_record_uids(unindexed, timeline, lookup) == ["V:5"]
+    asr = {"video_id": "V", "timestamp_seconds": 15.0, "start": 9.5, "end": 21.0}
+    assert text_record_uids(asr, timeline, lookup) == ["V:1", "V:2"]
+    gap = {"video_id": "V", "timestamp_seconds": 14.0, "start": 13.0, "end": 15.0}
+    assert text_record_uids(gap, timeline, lookup) == ["V:1"]
+
+
+def test_text_scoring_v2_flag(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_TEXT_SCORING", "v2")
+    model_dir = _touch_model(tmp_path / "model")
+    provider = _search(runtime, model_dir, "x")
+    results = provider.handle({"query_type": "kis", "query": "biển số 50H-12345", "top_k": 6})
+    ocr_hit = next(row for row in results if row["ocr_score"] > 0.0)
+    assert ocr_hit["frame_uid"] == _canonical_uid(1)
+    asr_rows = provider.handle({"query_type": "kis", "query": "anh ta đang nói chuyện", "top_k": 6})
+    asr_uids = {row["frame_uid"] for row in asr_rows if row["asr_score"] > 0.0}
+    # ASR segment 25-35 s, padded 2 s -> only the frame at 30 s.
+    assert asr_uids == {_canonical_uid(3)}
+
+
+def test_text_scoring_rejects_unknown_mode(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_TEXT_SCORING", "bm99")
+    with pytest.raises(ValueError, match="SEARCH_TEXT_SCORING"):
+        _search(runtime, _touch_model(tmp_path / "model"), "x")
+
+
+def test_ranking_options_apply_to_kis_but_not_trake_pools(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_FUSION", "rrf")
+    monkeypatch.setenv("SEARCH_PER_VIDEO_EARLY", "2")
+    monkeypatch.setenv("SEARCH_DIVERSIFY_EARLY_CUTOFF", "20")
+    model_dir = _touch_model(tmp_path / "model")
+    provider = _search(runtime, model_dir, "x")
+    rows = provider.handle({"query_type": "kis", "query": "t0", "top_k": 6})
+    assert len(rows) == 2  # one video, early quota 2
+    assert rows[0]["frame_uid"] == _canonical_uid(0)
+    assert len(provider.search_single("t0", top_k=6, diversify=False)) == 6
+    trake = provider.handle({"query_type": "trake", "events": ["t0", "t2"], "top_k": 5})
+    assert trake[0]["frame_ids"] == [0, 2]
+
+
+class _ImageStubEncoder(StubEncoder):
+    def encode_images(self, images, dimension):
+        out = np.zeros((len(images), dimension), dtype=np.float32)
+        for row, image in enumerate(images):
+            out[row, image % dimension] = 1.0
+        return out
+
+
+def test_dense_refine_moves_kis_and_trake_frames(runtime, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("SEARCH_DENSE_REFINE", "true")
+    root, _, _ = runtime
+    provider = QwenRuntimeSearch(
+        processed_root=root,
+        model_dir=_touch_model(tmp_path / "model"),
+        encoder_factory=lambda: _ImageStubEncoder(4),
+    )
+    # One dense frame per second; only the frame at 12 s matches query "t0"
+    # (axis 0). The keyframe at 10 s searches [6 s, 14 s] and must move there.
+    dense = [SimpleNamespace(source_frame_index_zero_based=i, timestamp_seconds=float(i), image=(0 if i == 12 else 1))
+             for i in range(60)]
+    monkeypatch.setattr(provider, "_decode_window",
+        lambda video_id, start, end: [f for f in dense if start <= f.timestamp_seconds <= end])
+    provider._initialize()
+    rows = provider.search_single("t1", top_k=3)
+    assert rows[0]["frame_uid"] == _canonical_uid(1)
+    refined = provider._dense_refine("t0", [dict(rows[0], visual_score=0.0)])
+    assert refined[0]["dense_refined"] is True and refined[0]["frame_id"] == 12
+    assert refined[0]["indexed_frame_id"] == 1
+    trake = provider.handle({"query_type": "trake", "events": ["t0", "t2"], "top_k": 2})
+    assert trake[0]["frame_ids"] == sorted(trake[0]["frame_ids"])
+    assert "indexed_frame_ids" in trake[0]
+
+
+def test_dense_refine_is_off_by_default(runtime, tmp_path):
+    provider = QwenRuntimeSearch(
+        processed_root=runtime[0],
+        model_dir=_touch_model(tmp_path / "model"),
+        encoder_factory=lambda: _ImageStubEncoder(4),
+    )
+    rows = provider.handle({"query_type": "kis", "query": "t0", "top_k": 2})
+    assert all("dense_refined" not in row for row in rows)
+
+
+def test_qwen_embedder_encode_images_truncates_and_normalises():
+    import torch
+
+    from backend.app.embeddings.qwen3_vl import Qwen3VlLocalEmbedder
+
+    class FakeEmbedder:
+        max_length = 256
+
+        def process(self, inputs, normalize=False):
+            assert all("image" in item and "instruction" not in item for item in inputs)
+            # HD keyframes need far more than the 256-token query budget.
+            assert self.max_length >= 2048
+            return torch.tensor([[3.0, 4.0, 9.0], [0.0, 2.0, 9.0]])
+
+    embedder = Qwen3VlLocalEmbedder(model_dir="unused")
+    embedder._embedder = FakeEmbedder()
+    vectors = embedder.encode_images(["a", "b"], 2)
+    assert vectors.shape == (2, 2) and vectors.dtype == np.float32
+    assert np.allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
+    assert embedder.encode_images([], 2).shape == (0, 2)
+    assert embedder._embedder.max_length == 256  # query budget restored
+
+
+def test_qa_span_mode_answers_from_best_evidence(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_EXTRACTIVE_MODE", "span")
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    rows = provider.handle({"query_type": "qa", "query": "Biển số xe là gì?", "top_k": 6})
+    ocr_row = next(row for row in rows if row["ocr_score"] > 0.0)
+    assert "50H" in ocr_row["answer"] and ocr_row["answer_backend"] == "extractive"
+
+
+def test_qa_mode_rejects_unknown_value(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_EXTRACTIVE_MODE", "llm")
+    with pytest.raises(ValueError, match="QA_EXTRACTIVE_MODE"):
+        _search(runtime, _touch_model(tmp_path / "model"), "x")
+
+
+def test_qa_decompose_searches_with_question_variant(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("SEARCH_QA_DECOMPOSE", "true")
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    provider._initialize()
+    seen = []
+    original = provider._encoder.encode_query
+
+    def spy(query, dimension):
+        seen.append(query)
+        return original(query, dimension)
+
+    provider._encoder.encode_query = spy
+    provider.handle({"query_type": "qa", "query": "Biển số xe t2 là gì?", "top_k": 3})
+    assert seen == ["Biển số xe t2 là gì?", "Biển số xe t2"]
+    seen.clear()
+    provider.handle({"query_type": "kis", "query": "Biển số xe t2 là gì?", "top_k": 3})
+    assert seen == ["Biển số xe t2 là gì?"]
+
+
+def test_search_variants_keep_best_visual_score_per_frame(runtime, tmp_path):
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    single = {row["frame_uid"]: row["visual_score"] for row in provider.search_single("t0", top_k=6)}
+    merged = {row["frame_uid"]: row["visual_score"]
+              for row in provider.search_single("t0", top_k=6, variants=["t2"])}
+    assert single[_canonical_uid(0)] == 1.0 and single[_canonical_uid(2)] == 0.0
+    assert merged[_canonical_uid(0)] == 1.0 and merged[_canonical_uid(2)] == 1.0
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+def test_trake_leading_miss_interpolates_source_frames_before_the_id_offset(offset):
+    from types import SimpleNamespace
+
+    from backend.app.services.qwen_runtime_search import _trake_positions
+
+    matched = {"frame_id": 1 + offset, "source_frame_index_zero_based": 1, "timestamp_seconds": 0.04}
+    path = SimpleNamespace(matched=[matched])
+    frame_ids, source, timestamp = _trake_positions(path, [None, None, (1, 0.04)])
+    assert frame_ids == [offset, offset, 1 + offset]
+    assert source == 0 and timestamp == 0.0

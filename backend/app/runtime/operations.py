@@ -8,19 +8,39 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+MEMINFO_PATH = Path("/proc/meminfo")
+
+
+def _process_rss_bytes():
+    # ru_maxrss is KiB on Linux but bytes on macOS.
+    scale = 1 if sys.platform == "darwin" else 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale
+
 
 def memory_snapshot():
+    """RAM/swap snapshot. Values are ``None`` where the platform has no /proc/meminfo."""
+    if not MEMINFO_PATH.is_file():
+        try:
+            total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (OSError, ValueError, AttributeError):
+            total = None
+        return {"process_rss_bytes": _process_rss_bytes(), "total_ram_bytes": total,
+            "available_ram_bytes": None, "swap_total_bytes": None, "swap_free_bytes": None}
     values = {}
-    for line in Path("/proc/meminfo").read_text().splitlines():
+    for line in MEMINFO_PATH.read_text().splitlines():
         key, value = line.split(":", 1)
         values[key] = int(value.strip().split()[0]) * 1024
-    return {"process_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+    return {"process_rss_bytes": _process_rss_bytes(),
         "total_ram_bytes": values["MemTotal"], "available_ram_bytes": values["MemAvailable"],
         "swap_total_bytes": values["SwapTotal"], "swap_free_bytes": values["SwapFree"]}
 
 
 def memory_guard(stage):
     snapshot = memory_snapshot()
+    if snapshot["available_ram_bytes"] is None or not snapshot["total_ram_bytes"]:
+        # Available memory is unknown off Linux (e.g. macOS dev hosts); the
+        # guard cannot judge, so it reports that instead of crashing the stage.
+        return {"stage": stage, "memory_guard": "unavailable", **snapshot}
     fraction = float(os.getenv("MAX_MEMORY_FRACTION", "0.75"))
     minimum = int(os.getenv("MIN_AVAILABLE_MEMORY_BYTES", str(2 * 1024 ** 3)))
     used_fraction = 1 - snapshot["available_ram_bytes"] / snapshot["total_ram_bytes"]

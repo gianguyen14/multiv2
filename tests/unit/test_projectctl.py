@@ -196,3 +196,36 @@ def test_asr_resume_does_not_construct_model(monkeypatch, tmp_path):
     assert report["failed"] == 0
     assert report["results"] == [{"video_id": "video", "status": "resumed",
         "ocr_count": 0, "asr_count": 0}]
+
+
+def test_evaluation_runners_use_qa_answers_and_all_trake_rows(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_rows(query, top_k=100, query_refine=True, query_type="kis"):
+        calls.append(query_type)
+        return [{"video_id": "v", "frame_id": 1, "answer": "đáp án"}]
+
+    class Provider:
+        def search_trake(self, events, top_k):
+            return [{"video_id": "a", "frame_ids": [1, 2], "score": 0.9},
+                    {"video_id": "b", "frame_ids": [3, 4], "score": 0.5}]
+
+    monkeypatch.setattr(projectctl, "search_rows", fake_rows)
+    monkeypatch.setattr(projectctl, "configured_search", lambda: Provider())
+    runners = projectctl._evaluation_runners(None)
+    assert runners["qa"](SimpleNamespace(query="q"))[0]["answer"] == "đáp án"
+    assert calls == ["qa"]
+    assert [row["video_id"] for row in runners["trake"](SimpleNamespace(events=["x", "y"]))] == ["a", "b"]
+
+
+def test_trake_runner_scores_no_alignment_as_empty(monkeypatch):
+    from types import SimpleNamespace
+
+    class Provider:
+        def search_trake(self, events, top_k):
+            raise ValueError("TRAKE: no single video covers every event")
+
+    monkeypatch.setattr(projectctl, "configured_search", lambda: Provider())
+    assert projectctl._evaluation_runners(None)["trake"](SimpleNamespace(events=["x"])) == []

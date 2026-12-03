@@ -21,12 +21,9 @@ SigLIP2 remains available only as explicit legacy mode.
 from __future__ import annotations
 
 import bisect
-import functools
 import os
-import re
 import threading
 import time
-import unicodedata
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
@@ -38,13 +35,41 @@ from backend.app.embeddings.qwen3_vl import (
     resolve_model_dir,
     weights_available,
 )
-from backend.app.video.frame_index import load_current_frame_index
+from backend.app.retrieval.dense_refine import (
+    dense_refine_config_from_env,
+    refine_rows,
+    refine_trake_frames,
+)
+from backend.app.retrieval.fusion_ranking import (
+    DEFAULT_WEIGHTS,
+    boost_neighbors,
+    diversify_rows,
+    fuse_scores,
+    normalize_visual,
+    ranking_config_from_env,
+)
+from backend.app.retrieval.qa_extractive import best_evidence_span
+from backend.app.retrieval.qa_query_decomposition import QAQueryDecomposer
+from backend.app.retrieval.text_bm25 import TextEvidenceIndex
+from backend.app.retrieval.trake_paths import (
+    TrakePathConfig,
+    fill_missing_frames,
+    rank_trake_alignments,
+)
+from backend.app.retrieval.vi_text import (  # noqa: F401  (re-exported)
+    fold_diacritics,
+    normalize_text,
+    syllables,
+    unify_tone_placement,
+)
+from backend.app.services.qa_answer_synthesizer import (
+    QAAnswerResult,
+    QAAnswerSynthesizer,
+)
 from backend.app.services.video_source import video_url_for
-from backend.app.services.qa_answer_synthesizer import QAAnswerResult, QAAnswerSynthesizer
+from backend.app.video.frame_index import load_current_frame_index
 
-VISUAL_FUSION_WEIGHT = 0.70
-OCR_FUSION_WEIGHT = 0.18
-ASR_FUSION_WEIGHT = 0.12
+VISUAL_FUSION_WEIGHT, OCR_FUSION_WEIGHT, ASR_FUSION_WEIGHT = DEFAULT_WEIGHTS
 
 _STOPWORDS = frozenset({
     "có", "là", "và", "của", "trong", "ở", "một", "những", "cho", "để", "với",
@@ -56,94 +81,44 @@ _STOPWORDS = frozenset({
 TRAKE_EVENT_POOL = 100
 
 
-def _align_video(event_rows: list[list[dict[str, Any]]]) -> tuple[float, list[dict[str, Any]]] | None:
-    """Max-total-score sequence with strictly increasing frames (DP).
-
-    ``event_rows[e]`` holds one video's candidate rows for event ``e``. Ties
-    keep the earliest frames so the result is deterministic.
-    """
-    frame = "source_frame_index_zero_based"
-    # best[i] = (total score, row chain) ending at candidate i of the current event
-    previous: list[tuple[int, float, list[dict[str, Any]]]] = [(-1, 0.0, [])]
-    for rows in event_rows:
-        current: list[tuple[int, float, list[dict[str, Any]]]] = []
-        for row in sorted(rows, key=lambda r: (int(r[frame]), -float(r["score"]))):
-            position = int(row[frame])
-            best = None
-            for prev_pos, prev_total, prev_chain in previous:
-                if prev_pos < position and (best is None or prev_total > best[0]):
-                    best = (prev_total, prev_chain)
-            if best is not None:
-                current.append((position, best[0] + float(row["score"]), best[1] + [row]))
-        if not current:
-            return None
-        previous = current
-    total, chain = max(
-        ((total, chain) for _, total, chain in previous),
-        key=lambda item: (item[0], [-int(r[frame]) for r in item[1]]),
-    )
-    return total, chain
-
-
 def align_trake_events(
     per_event: list[list[dict[str, Any]]],
 ) -> tuple[str, list[dict[str, Any]]] | None:
-    """Pick the video whose best ordered event chain has the highest total score.
+    """Best full alignment (every event matched), or ``None``.
 
-    Every event must be matched inside the same video at strictly increasing
-    frames. Ties between videos fall back to ``video_id`` for determinism.
+    Kept for callers of the original single-result API; ``rank_trake_alignments``
+    returns every ranked alignment.
     """
-    if not per_event:
+    ranked = rank_trake_alignments(
+        per_event, TrakePathConfig(paths_per_video=1, allow_misses=False), limit=1
+    )
+    if not ranked:
         return None
-    videos = set.intersection(*({row["video_id"] for row in rows} for rows in per_event))
-    best: tuple[float, str, list[dict[str, Any]]] | None = None
-    for video in sorted(videos):
-        aligned = _align_video(
-            [[row for row in rows if row["video_id"] == video] for rows in per_event]
-        )
-        if aligned is not None and (best is None or aligned[0] > best[0]):
-            best = (aligned[0], video, aligned[1])
-    if best is None:
-        return None
-    return best[1], best[2]
+    return ranked[0].video_id, ranked[0].matched
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name)
+    return default if value in (None, "") else float(value)
+
+
+def trake_config_from_env() -> TrakePathConfig:
+    """TRAKE path settings; ranking-changing knobs default to off."""
+    return TrakePathConfig(
+        paths_per_video=int(_env_float("TRAKE_PATHS_PER_VIDEO", 3)),
+        allow_misses=os.getenv("TRAKE_ALLOW_MISSES", "true").lower() == "true",
+        miss_penalty=_env_float("TRAKE_MISS_PENALTY", 0.35),
+        gap_penalty_per_s=_env_float("TRAKE_GAP_PENALTY_PER_S", 0.0),
+        max_gap_s=_env_float("TRAKE_MAX_GAP_S", 0.0),
+        normalize_events=os.getenv("TRAKE_EVENT_NORMALIZE", "false").lower() == "true",
+    )
 
 
 QWEN_BACKEND_NAMES = {"qwen3_vl", "qwen3_vl_embedding_2b", "qwen3-vl-embedding-2b"}
 
 
-def normalize_text(value: str) -> str:
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", value or "")).strip().casefold()
-
-
-_TONE_MARKS = "\u0300\u0301\u0303\u0309\u0323"
-# Old ("hoà", "thuỷ") and new ("hòa", "thủy") tone placement in open
-# oa/oe/uy syllables are the same word; NFC keeps them distinct. Move the tone
-# onto the final vowel so both spellings share one form.
-_OLD_NEW_TONE = re.compile(rf"(o)([{_TONE_MARKS}])([ae])$|(u)([{_TONE_MARKS}])(y)$")
-
-
-def _unify_tone_placement(token: str) -> str:
-    decomposed = unicodedata.normalize("NFD", token)
-    moved = _OLD_NEW_TONE.sub(
-        lambda m: (m.group(1) or m.group(4)) + (m.group(3) or m.group(6)) + (m.group(2) or m.group(5)),
-        decomposed,
-    )
-    return unicodedata.normalize("NFC", moved)
-
-
-@functools.lru_cache(maxsize=65536)
-def fold_diacritics(token: str) -> str:
-    """Strip Vietnamese diacritics (``đ`` -> ``d``) for accent-insensitive matching."""
-    decomposed = unicodedata.normalize("NFD", token.replace("đ", "d"))
-    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-
-
 def content_tokens(value: str) -> list[str]:
-    tokens = (
-        _unify_tone_placement(token)
-        for token in re.findall(r"[\w]+", normalize_text(value), flags=re.UNICODE)
-    )
-    return [token for token in tokens if token not in _STOPWORDS]
+    return [token for token in syllables(value) if token not in _STOPWORDS]
 
 
 def prepare_lexical_record(tokens: list[str]) -> dict[str, Any]:
@@ -266,6 +241,49 @@ def nearest_uid(timeline, video_id: str, timestamp: float) -> Optional[str]:
     return min(options, key=lambda item: abs(item[0] - float(timestamp)))[1]
 
 
+ASR_SPAN_PAD_S = 2.0
+
+
+def build_frame_lookup(payloads: Mapping[str, dict[str, Any]]) -> dict[tuple[str, int], str]:
+    """(video_id, source frame index) -> indexed frame uid."""
+    lookup = {}
+    for uid, payload in payloads.items():
+        index = payload.get("source_frame_index_zero_based")
+        if index is not None:
+            lookup[(str(payload["video_id"]), int(index))] = uid
+    return lookup
+
+
+def span_uids(timeline, video_id: str, start: float, end: float) -> list[str]:
+    """Indexed frame uids of ``video_id`` with start <= timestamp <= end."""
+    values = timeline.get(video_id)
+    if not values:
+        return []
+    low = bisect.bisect_left(values, (float(start), ""))
+    high = bisect.bisect_right(values, (float(end), "\uffff"))
+    return [uid for _, uid in values[low:high]]
+
+
+def text_record_uids(record: dict[str, Any], timeline, frame_lookup) -> list[str]:
+    """Frames a text record supports (``SEARCH_TEXT_SCORING=v2``).
+
+    OCR: its own frame when that frame is indexed. ASR: every indexed frame
+    within the segment padded by ``ASR_SPAN_PAD_S``. Otherwise the indexed
+    frame nearest to the record's timestamp.
+    """
+    video_id = record["video_id"]
+    if record.get("source_index") is not None:
+        uid = frame_lookup.get((video_id, int(record["source_index"])))
+        if uid is not None:
+            return [uid]
+    if record.get("start") is not None and record.get("end") is not None:
+        uids = span_uids(timeline, video_id, record["start"] - ASR_SPAN_PAD_S, record["end"] + ASR_SPAN_PAD_S)
+        if uids:
+            return uids
+    uid = nearest_uid(timeline, video_id, record["timestamp_seconds"])
+    return [] if uid is None else [uid]
+
+
 def _best_text_evidence(
     hits: list[tuple[str, tuple[float, str]]],
     payloads: Mapping[str, dict[str, Any]],
@@ -306,6 +324,25 @@ def _attach_video_evidence(
         row[f"video_{prefix}_evidence"] = text
 
 
+def _trake_positions(path, positions) -> tuple[list[int], int, float | None]:
+    """(submission frame IDs, first event's source index, first event's timestamp).
+
+    ``positions`` holds (source index, timestamp) per event, ``None`` for a miss.
+    Misses are interpolated on zero-based source indices and the FrameIdPolicy
+    offset is applied afterwards, so a clamped frame is still a valid ID.
+    """
+    matched = path.matched[0]
+    offset = int(matched["frame_id"]) - int(matched["source_frame_index_zero_based"])
+    sources = fill_missing_frames([None if item is None else int(item[0]) for item in positions])
+    if positions[0] is not None:
+        timestamp = positions[0][1]
+    else:  # interpolated first event: scale a matched frame's time to the new index
+        index, timestamp = next(item for item in positions if item is not None)
+        if timestamp is not None and int(index) > 0:
+            timestamp = float(timestamp) * sources[0] / int(index)
+    return [source + offset for source in sources], sources[0], timestamp
+
+
 class QwenRuntimeSearch:
     """Serves text queries against the Qwen3-VL packed DB using runtime semantics."""
 
@@ -326,6 +363,17 @@ class QwenRuntimeSearch:
         self.answer_synthesizer = QAAnswerSynthesizer.from_env()
         self.enable_ocr = enable_ocr and os.getenv("SEARCH_ENABLE_OCR", "true").lower() == "true"
         self.enable_asr = enable_asr and os.getenv("SEARCH_ENABLE_ASR", "true").lower() == "true"
+        self.trake_config = trake_config_from_env()
+        self.ranking_config = ranking_config_from_env()
+        self.dense_config = dense_refine_config_from_env()
+        self.qa_decompose = os.getenv("SEARCH_QA_DECOMPOSE", "false").lower() == "true"
+        self.qa_extractive_mode = os.getenv("QA_EXTRACTIVE_MODE", "legacy").strip().lower()
+        if self.qa_extractive_mode not in ("legacy", "span"):
+            raise ValueError(f"QA_EXTRACTIVE_MODE must be legacy or span, not {self.qa_extractive_mode!r}")
+        self.text_scoring = os.getenv("SEARCH_TEXT_SCORING", "legacy").strip().lower()
+        if self.text_scoring not in ("legacy", "v2"):
+            raise ValueError(f"SEARCH_TEXT_SCORING must be legacy or v2, not {self.text_scoring!r}")
+        self._text_indexes: dict[str, TextEvidenceIndex] = {}
         self.encoder_factory = encoder_factory or (
             lambda: Qwen3VlLocalEmbedder(model_dir=self.model_dir, instruction=self.instruction)
         )
@@ -378,6 +426,8 @@ class QwenRuntimeSearch:
                     text = row.get("normalized_text") or row.get("raw_text", "")
                     timestamp = float(row.get("timestamp_seconds") or 0.0)
                     raw = row.get("raw_text", "")
+                    source_index = row.get("source_frame_index_zero_based")
+                    extra = {"source_index": None if source_index is None else int(source_index)}
                 else:
                     text = (
                         row.get("normalized_transcript")
@@ -388,6 +438,7 @@ class QwenRuntimeSearch:
                     end = float(row.get("end_seconds") or 0.0)
                     timestamp = (start + end) / 2.0
                     raw = row.get("raw_transcript") or row.get("raw_text", "")
+                    extra = {"start": start, "end": end}
                 normalized = normalize_text(text)
                 rows.append({
                     "video_id": str(row.get("video_id", "")),
@@ -395,6 +446,7 @@ class QwenRuntimeSearch:
                     "text": normalized,
                     "raw_text": raw,
                     **prepare_lexical_record(content_tokens(normalized)),
+                    **extra,
                 })
         return rows
 
@@ -424,6 +476,14 @@ class QwenRuntimeSearch:
                 self._ocr_records = self._load_evidence_rows(self._ocr_root(), "ocr")
             if self.enable_asr:
                 self._asr_records = self._load_evidence_rows(self._asr_root(), "asr")
+            if self.text_scoring == "v2":
+                frame_lookup = build_frame_lookup(payloads)
+                for kind, records in (("ocr", self._ocr_records), ("asr", self._asr_records)):
+                    for record in records:
+                        record["uids"] = text_record_uids(record, self._timeline, frame_lookup)
+                    self._text_indexes[kind] = TextEvidenceIndex(
+                        syllables(record["text"]) for record in records
+                    )
 
     def status(self) -> dict[str, Any]:
         from backend.app.services.video_source import video_url_for
@@ -477,7 +537,9 @@ class QwenRuntimeSearch:
         except Exception as exc:
             return {"ready": False, "reason": f"invalid search artifacts: {type(exc).__name__}"}
 
-    def _top_text_hits(self, query: str, records: list[dict[str, Any]], limit: int = 500):
+    def _top_text_hits(self, query: str, records: list[dict[str, Any]], limit: int = 500, kind: str = ""):
+        if self.text_scoring == "v2" and kind in self._text_indexes:
+            return self._top_text_hits_v2(query, records, kind, limit)
         query_tokens = content_tokens(query)
         query_set = set(query_tokens)
         best: dict[str, tuple[float, str]] = {}
@@ -490,47 +552,83 @@ class QwenRuntimeSearch:
                 best[uid] = (score, row["raw_text"])
         return sorted(best.items(), key=lambda item: (-item[1][0], item[0]))[:limit]
 
+    def _top_text_hits_v2(self, query: str, records: list[dict[str, Any]], kind: str, limit: int):
+        best: dict[str, tuple[float, str]] = {}
+        for doc_id, score in self._text_indexes[kind].search(syllables(query)).items():
+            record = records[doc_id]
+            for uid in record["uids"]:
+                if uid not in best or score > best[uid][0]:
+                    best[uid] = (score, record["raw_text"])
+        return sorted(best.items(), key=lambda item: (-item[1][0], item[0]))[:limit]
+
     @staticmethod
     def _minmax(values: list[float]) -> list[float]:
-        if not values:
-            return []
-        lo, hi = min(values), max(values)
-        if hi == lo:
-            return [1.0 if hi > 0 else 0.0 for _ in values]
-        return [(value - lo) / (hi - lo) for value in values]
+        return normalize_visual(values)
 
-    def search_single(self, query: str, top_k: int = 100) -> list[dict[str, Any]]:
-        """Runs one text query with the exact verified runtime semantics."""
+    def _dense_available(self) -> bool:
+        return self.dense_config.enabled and hasattr(self._encoder, "encode_images")
+
+    def _decode_window(self, video_id: str, start_s: float, end_s: float):
+        from backend.app.services.video_source import resolve_video_path
+        from backend.app.video.frame_neighborhood import sample_time_window
+
+        return sample_time_window(resolve_video_path(video_id), start_s, end_s, self.dense_config.sample_fps)
+
+    def _encode_images(self, images):
+        return self._encoder.encode_images(images, self._dimension)
+
+    def _dense_refine(self, query: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self._dense_available() or not rows:
+            return rows
+        vector = self._encoder.encode_query(query, self._dimension)
+        return refine_rows(rows, vector, self._decode_window, self._encode_images, self.dense_config)
+
+    def search_single(
+        self, query: str, top_k: int = 100, *, diversify: bool = True,
+        variants: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Runs one text query; defaults reproduce the verified runtime semantics.
+
+        ``diversify`` applies the optional temporal NMS / per-video quotas;
+        TRAKE turns it off because alignment needs nearby frames.
+        ``variants`` are extra phrasings of the same need; each channel keeps a
+        frame's best score over the query and its variants.
+        """
         self._initialize()
         bundle = self._bundle
         assert bundle is not None and self._encoder is not None
         dimension = self._dimension
         assert dimension is not None
 
-        vector = self._encoder.encode_query(query, dimension)
+        phrasings = list(dict.fromkeys([query, *(v for v in (variants or []) if v and v.strip())]))
         recall_k = min(max(top_k * 2, 200), int(bundle.index.index.ntotal))
-        hits = bundle.index.search(vector, recall_k)
-
         payloads = bundle.resolver.payloads
-        visual = []
-        for hit in hits:
-            uid = str(hit["frame_id"])
-            payload = payloads.get(uid)
-            if payload is not None:
-                visual.append((uid, float(hit["score"])))
+        best_visual: dict[str, float] = {}
+        for phrasing in phrasings:
+            vector = self._encoder.encode_query(phrasing, dimension)
+            for hit in bundle.index.search(vector, recall_k):
+                uid = str(hit["frame_id"])
+                if uid in payloads and float(hit["score"]) > best_visual.get(uid, float("-inf")):
+                    best_visual[uid] = float(hit["score"])
+        visual = sorted(best_visual.items(), key=lambda item: (-item[1], item[0]))
 
-        ocr = self._top_text_hits(query, self._ocr_records) if self.enable_ocr else []
-        asr = self._top_text_hits(query, self._asr_records) if self.enable_asr else []
+        ocr = self._text_hits_over(phrasings, self._ocr_records, "ocr") if self.enable_ocr else []
+        asr = self._text_hits_over(phrasings, self._asr_records, "asr") if self.enable_asr else []
 
-        all_uids = {uid for uid, _ in visual} | {uid for uid, _ in ocr} | {uid for uid, _ in asr}
         visual_map = dict(visual)
         ocr_map = {uid: value for uid, value in ocr}
         asr_map = {uid: value for uid, value in asr}
-        vnorm = dict(
-            zip(
-                (uid for uid, _ in visual),
-                self._minmax([score for _, score in visual]),
-            )
+        fused_scores = fuse_scores(
+            visual,
+            [(uid, value[0]) for uid, value in ocr],
+            [(uid, value[0]) for uid, value in asr],
+            self.ranking_config,
+        )
+        fused_scores = boost_neighbors(
+            fused_scores,
+            self._timeline,
+            {uid: str(payloads[uid]["video_id"]) for uid in fused_scores},
+            self.ranking_config,
         )
 
         # Per-video best text evidence (additive; ranking is unchanged). This
@@ -541,15 +639,10 @@ class QwenRuntimeSearch:
         video_asr = _best_text_evidence(asr, payloads)
 
         rows = []
-        for uid in all_uids:
+        for uid, fused in fused_scores.items():
             payload = payloads[uid]
             ocr_score, ocr_text = ocr_map.get(uid, (0.0, ""))
             asr_score, asr_text = asr_map.get(uid, (0.0, ""))
-            fused = (
-                VISUAL_FUSION_WEIGHT * vnorm.get(uid, 0.0)
-                + OCR_FUSION_WEIGHT * ocr_score
-                + ASR_FUSION_WEIGHT * asr_score
-            )
             source_index = int(payload["source_frame_index_zero_based"])
             row = {
                 "video_id": payload["video_id"],
@@ -568,10 +661,40 @@ class QwenRuntimeSearch:
             _attach_video_evidence(row, video_ocr, video_asr, payloads)
             rows.append(row)
         rows.sort(key=lambda row: (-row["score"], row["video_id"], row["frame_id"]))
-        rows = rows[: int(top_k)]
+        if diversify:
+            rows = diversify_rows(rows, self.ranking_config, int(top_k))
+        else:
+            rows = rows[: int(top_k)]
         for rank, row in enumerate(rows, 1):
             row["rank"] = rank
         return rows
+
+    def _text_hits_over(self, phrasings: list[str], records, kind: str):
+        if len(phrasings) == 1:
+            return self._top_text_hits(phrasings[0], records, kind=kind)
+        best: dict[str, tuple[float, str]] = {}
+        for phrasing in phrasings:
+            for uid, value in self._top_text_hits(phrasing, records, kind=kind):
+                if uid not in best or value[0] > best[uid][0]:
+                    best[uid] = value
+        return sorted(best.items(), key=lambda item: (-item[1][0], item[0]))[:500]
+
+    def _qa_variants(self, query: str) -> list[str]:
+        if not self.qa_decompose:
+            return []
+        focus = QAQueryDecomposer().decompose(query)["retrieval_query"]
+        return [focus] if focus and focus != query else []
+
+    def _qa_row_answer(self, row: dict[str, Any], query: str) -> str:
+        if self.qa_extractive_mode == "legacy":
+            return self._qa_answer(row)
+        evidences = [str(row.get(key) or "") for key in
+                     ("ocr_evidence", "asr_evidence", "video_ocr_evidence", "video_asr_evidence")]
+        answer = best_evidence_span(query, evidences)
+        row["answer_backend"] = "extractive"
+        row["answer_model"] = "none"
+        row["answer_status"] = "disabled" if answer else "no_evidence"
+        return answer
 
     @staticmethod
     def _qa_answer(row: dict[str, Any]) -> str:
@@ -588,45 +711,84 @@ class QwenRuntimeSearch:
         return evidence[:100]
 
     def search_trake(self, events: list[str], top_k: int = 100) -> list[dict[str, Any]]:
-        """Ordered TRAKE: query each event, then enforce one video + increasing frames."""
+        """Ranked TRAKE alignments: one video each, increasing frames per event.
+
+        Full alignments rank first; when ``TRAKE_ALLOW_MISSES`` is on, partial
+        alignments follow (their unmatched events get interpolated frames and
+        are listed in ``missing_events``) so partial-credit ranks are filled.
+        """
         self._initialize()
         events = [event for event in events if isinstance(event, str) and event.strip()]
         if not events:
             raise ValueError("TRAKE requires a non-empty ordered events list")
 
         per_event = [
-            self.search_single(event, top_k=max(TRAKE_EVENT_POOL, top_k))
+            self.search_single(event, top_k=max(TRAKE_EVENT_POOL, top_k), diversify=False)
             for event in events
         ]
-
-        aligned = align_trake_events(per_event)
-        if aligned is None:
+        paths = rank_trake_alignments(per_event, self.trake_config, limit=int(top_k))
+        if not paths:
             raise ValueError(
                 "TRAKE: no single video covers every event in increasing frame order"
             )
-        best_video, best_sequence = aligned
+        rows = [self._trake_row(path, rank) for rank, path in enumerate(paths, 1)]
+        if self._dense_available():
+            vectors = [self._encoder.encode_query(event, self._dimension) for event in events]
+            for row, path in zip(rows[: self.dense_config.max_rows], paths):
+                self._dense_refine_trake(row, path, vectors)
+        return rows
 
-        # Submission frame IDs, same as KIS rows (honours FrameIdPolicy).
-        frame_ids = [int(item["frame_id"]) for item in best_sequence]
-        first = best_sequence[0]
+    def _dense_refine_trake(self, row: dict[str, Any], path, vectors) -> None:
+        frames = [
+            (int(item["frame_id"]), int(item["source_frame_index_zero_based"]), item.get("timestamp_seconds"))
+            if item is not None else (0, 0, None)
+            for item in path.rows
+        ]
+        refined = refine_trake_frames(
+            path.video_id, vectors, frames, self._decode_window, self._encode_images, self.dense_config,
+            baseline_scores=[0.0 if item is None else float(item.get("visual_score") or 0.0) for item in path.rows],
+        )
+        frame_ids, source_index, timestamp = _trake_positions(
+            path, [None if item is None else refined[index][1:] for index, item in enumerate(path.rows)]
+        )
+        for key in ("frame_id", "source_frame_index_zero_based", "timestamp_seconds"):
+            row[f"indexed_{key}"] = row.get(key)
+        row["indexed_frame_ids"] = row["frame_ids"]
+        row["source_frame_index_zero_based"] = source_index
+        row["timestamp_seconds"] = timestamp
+        row["frame_ids"] = frame_ids
+        row["frame_id"] = frame_ids[0]
+        row["events"] = [{"frame_id": frame_id} for frame_id in frame_ids]
+        row["dense_refined"] = row["indexed_frame_ids"] != frame_ids
+
+    @staticmethod
+    def _trake_row(path, rank: int) -> dict[str, Any]:
+        matched = path.matched
+        frame_ids, source_index, timestamp = _trake_positions(path, [
+            None if item is None else (int(item["source_frame_index_zero_based"]), item.get("timestamp_seconds"))
+            for item in path.rows
+        ])
+        first = matched[0]
         row = {
-            "video_id": best_video,
+            "video_id": path.video_id,
             "frame_id": frame_ids[0],
             "frame_ids": frame_ids,
-            "source_frame_index_zero_based": int(first["source_frame_index_zero_based"]),
+            "source_frame_index_zero_based": source_index,
             "frame_uid": first["frame_uid"],
-            "timestamp_seconds": best_sequence[0].get("timestamp_seconds"),
-            "score": float(sum(item["score"] for item in best_sequence) / len(best_sequence)),
-            "visual_score": float(sum(item["visual_score"] for item in best_sequence) / len(best_sequence)),
-            "ocr_score": float(sum(item["ocr_score"] for item in best_sequence) / len(best_sequence)),
-            "asr_score": float(sum(item["asr_score"] for item in best_sequence) / len(best_sequence)),
+            "timestamp_seconds": timestamp,
+            "score": float(path.score),
+            "visual_score": float(sum(item["visual_score"] for item in matched) / len(matched)),
+            "ocr_score": float(sum(item["ocr_score"] for item in matched) / len(matched)),
+            "asr_score": float(sum(item["asr_score"] for item in matched) / len(matched)),
             "events": [{"frame_id": frame_id} for frame_id in frame_ids],
-            "video_url": video_url_for(best_video),
+            "missing_events": [index for index, item in enumerate(path.rows) if item is None],
+            "rank": rank,
+            "video_url": video_url_for(path.video_id),
         }
         # Additive per-video text evidence: pick strongest OCR/ASR hit across
         # every event row chosen for this video.
         for prefix in ("ocr", "asr"):
-            hit_rows = [r for r in best_sequence if float(r.get(f"video_{prefix}_score") or 0.0) > 0.0]
+            hit_rows = [r for r in matched if float(r.get(f"video_{prefix}_score") or 0.0) > 0.0]
             if hit_rows:
                 top = max(hit_rows, key=lambda r: float(r[f"video_{prefix}_score"]))
                 row[f"video_{prefix}_score"] = float(top[f"video_{prefix}_score"])
@@ -638,7 +800,7 @@ class QwenRuntimeSearch:
                 row[f"{prefix}_hit_frame_uid"] = None
                 row[f"{prefix}_hit_timestamp_seconds"] = None
                 row[f"video_{prefix}_evidence"] = ""
-        return [row]
+        return row
 
     def handle(self, request: dict[str, Any]) -> list[dict[str, Any]]:
         """Serves ``POST /api/search`` request payloads with explicit capability errors."""
@@ -655,11 +817,12 @@ class QwenRuntimeSearch:
             query = request.get("query", "")
             if not isinstance(query, str) or not query.strip():
                 raise ValueError("query is required")
-            results = self.search_single(query, top_k=top_k)
+            variants = self._qa_variants(query) if query_type == "qa" else []
+            results = self._dense_refine(query, self.search_single(query, top_k=top_k, variants=variants))
             if query_type == "qa":
                 remote_limit = self.answer_synthesizer.remote_top_n
                 for rank, row in enumerate(results, 1):
-                    fallback = self._qa_answer(row)
+                    fallback = self._qa_row_answer(row, query)
                     evidence = []
                     for key, label in (("ocr_evidence", "ocr"), ("asr_evidence", "asr"),
                                         ("video_ocr_evidence", "video_ocr"), ("video_asr_evidence", "video_asr")):

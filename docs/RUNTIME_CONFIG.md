@@ -55,6 +55,23 @@ The Question Answering subsystem provides grounded answer synthesis over retriev
 |---|---|---|---|---|
 | `SEARCH_ENABLE_OCR` | boolean | `true` | `true`, `false` | Toggles loading of `VIDEO_PROCESSED_ROOT/ocr/*.json` and lexical OCR score fusion. |
 | `SEARCH_ENABLE_ASR` | boolean | `true` | `true`, `false` | Toggles loading of `VIDEO_PROCESSED_ROOT/asr/*.json` and lexical ASR score fusion. |
+| `SEARCH_TEXT_SCORING` | string | `legacy` | `legacy`, `v2` | OCR/ASR lexical scoring in the `qwen3_vl` backend. `legacy`: Dice/phrase overlap, hits mapped to the nearest indexed frame. `v2`: BM25 over syllables, bigrams and digit joins with IDF (no stopwords; overlays down-weighted), accent-tolerant matching, OCR mapped to its own indexed frame and ASR to every indexed frame within the segment ±2 s. Changes ranking; compare with `evaluate --competition --compare` before enabling. |
+| `SEARCH_FUSION` | string | `linear` | `linear`, `rrf` | `qwen3_vl` score fusion. `linear`: weighted sum over min-max visual and OCR/ASR scores. `rrf`: weighted reciprocal rank fusion of the three channels. Changes ranking. |
+| `SEARCH_FUSION_WEIGHTS` | string | `0.70,0.18,0.12` | three floats | Visual, OCR and ASR weights (linear weights or RRF channel weights). Changes ranking. |
+| `SEARCH_RRF_K` | float | `60` | `> 0` | RRF rank constant. |
+| `SEARCH_VISUAL_RANGE_FLOOR` | float | `0` | `>= 0` | Lower bound on the min-max range of visual scores, so a flat (weak) recall set is not stretched to 1.0. Changes ranking. |
+| `SEARCH_NEIGHBOR_BOOST` | float | `0` | `>= 0` | Adds `boost * score / d` to candidates `d` indexed frames away in the same video. Changes ranking. |
+| `SEARCH_NEIGHBOR_WINDOW` | integer | `2` | `>= 1` | Neighbour distance (indexed frames) for the boost. |
+| `SEARCH_DIVERSIFY_GAP_S` | float | `0` | `0` (off) or seconds | KIS/Q&A temporal NMS: drop a result within this many seconds of a better one in the same video. Not applied to TRAKE event pools. |
+| `SEARCH_DIVERSIFY_EARLY_CUTOFF` | integer | `20` | `>= 0` | Rank up to which `SEARCH_PER_VIDEO_EARLY` applies. |
+| `SEARCH_PER_VIDEO_EARLY` | integer | `0` | `0` (off) or count | Max results per video within the early cutoff. |
+| `SEARCH_PER_VIDEO_LATE` | integer | `0` | `0` (off) or count | Max results per video after the early cutoff. |
+| `SEARCH_DENSE_REFINE` | boolean | `false` | `true`, `false` | `qwen3_vl` local dense refinement: decode the raw video around the top results, embed those frames with Qwen3-VL and move each result (and each TRAKE event, kept in order) to the best-matching frame. Ranking is unchanged; moved rows keep `indexed_frame_id(s)`. Needs `VIDEO_SOURCE_DIR` or `VIDEO_SOURCE_URL_TEMPLATE`; heavy on CPU, intended for GPU hosts. Validate image embeddings against the packed DB before enabling. |
+| `SEARCH_DENSE_WINDOW_S` | float | `4.0` | `> 0` | Seconds searched on each side of a result. |
+| `SEARCH_DENSE_FPS` | float | `6.0` | `> 0` | Frames sampled per second inside the window. |
+| `SEARCH_DENSE_MAX_ROWS` | integer | `10` | `>= 1` | Results (KIS/Q&A rows or TRAKE alignments) refined per query. |
+| `SEARCH_QA_DECOMPOSE` | boolean | `false` | `true`, `false` | Q&A only: also search with the question stripped of its interrogative slot (`QAQueryDecomposer`, e.g. "Biển số xe là gì?" -> "Biển số xe"); each channel keeps a frame's best score over both phrasings. Changes ranking. |
+| `QA_EXTRACTIVE_MODE` | string | `legacy` | `legacy`, `span` | Extractive Q&A answer (also the fallback for `remote_llm`). `legacy`: first 100 characters of the row's OCR (else ASR) text. `span`: the evidence segment (OCR, ASR, video-level OCR/ASR) covering the most question words, preferring segments with digits for quantity questions, trimmed to 100 characters. |
 | `OCR_BACKEND` | string | `auto` | `auto`, `paddleocr`, `tesseract`, `easyocr` | Ingestion engine selector. `auto` probes CUDA and PaddleOCR, falling back to Tesseract. |
 | `OCR_CPU_BACKEND` | string | `tesseract` | `tesseract`, `easyocr` | Ingestion engine when running without GPU acceleration. |
 | `OCR_GPU_BACKEND` | string | `paddleocr` | `paddleocr` | Ingestion engine when running on CUDA-equipped hosts. |
@@ -82,6 +99,17 @@ The Question Answering subsystem provides grounded answer synthesis over retriev
 | `TRAKE_TEMPORAL_REFINE_MAX_TOTAL_REGIONS`| integer| `6`| Positive integer | Global ceiling on total decoded regions per TRAKE query. |
 | `TRAKE_TEMPORAL_REFINE_MAX_FRAMES_PER_REGION`| integer| `50`| Positive integer | Max decoded frames evaluated per temporal region. |
 | `TRAKE_TEMPORAL_REFINE_CACHE_ENABLED`| boolean| `true`| `true`, `false` | In-memory cache toggle for decoded refinement embeddings. |
+
+The `qwen3_vl` backend (production) ranks TRAKE alignments with these settings. Settings that change the top result default to off; enable them only after an `evaluate --competition --compare` run shows a gain.
+
+| Variable | Type | Default Value | Valid Options / Range | Description |
+|---|---|---|---|---|
+| `TRAKE_PATHS_PER_VIDEO` | integer | `3` | Positive integer | Distinct alignments returned per video (exact k-best). |
+| `TRAKE_ALLOW_MISSES` | boolean | `true` | `true`, `false` | Return partial alignments after all full ones; unmatched events get interpolated frames and are listed in `missing_events`. `false` restores the HTTP 400 when no video covers every event. |
+| `TRAKE_MISS_PENALTY` | float | `0.35` | `>= 0` | Score subtracted per unmatched event (orders partial alignments with the same miss count). |
+| `TRAKE_GAP_PENALTY_PER_S` | float | `0.0` | `>= 0` | Score subtracted per second between consecutive matched events. Changes ranking. |
+| `TRAKE_MAX_GAP_S` | float | `0.0` | `0` (off) or seconds | Reject transitions longer than this. Changes ranking. |
+| `TRAKE_EVENT_NORMALIZE` | boolean | `false` | `true`, `false` | Divide each event's scores by that event's best score before alignment. Changes ranking. |
 
 > [!NOTE]
 > **TRAKE 400 Bad Request Contract:** In production `QwenRuntimeSearch`, multi-event queries require a single video to satisfy all events in strictly increasing frame order ($f_1 < f_2 < \dots < f_m$). If no single video in the recalled pool covers every event monotonically, `QwenRuntimeSearch.search_trake` raises `ValueError("TRAKE: no single video covers every event in increasing frame order")`, and FastAPI correctly returns **HTTP 400 Bad Request**. This is mathematically verified and intentional behavior.

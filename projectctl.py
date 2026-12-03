@@ -163,10 +163,10 @@ def configured_search():
     return search
 
 
-def search_rows(query, top_k=100, query_refine=True):
+def search_rows(query, top_k=100, query_refine=True, query_type="kis"):
     from backend.app.services.search_dispatch import dispatch_search, make_search_request
     return dispatch_search(configured_search(), make_search_request(
-        "kis", query=query, top_k=top_k, query_refine=query_refine
+        query_type, query=query, top_k=top_k, query_refine=query_refine
     ))
 
 
@@ -571,22 +571,22 @@ def command_trake(args):
 def _evaluation_runners(args):
     return {
         "kis": lambda record: search_rows(record.query, 100),
-        "qa": lambda record: [{**row, "answer": ""} for row in search_rows(record.query, 100)],
-        "trake": lambda record: [(_trake_submission(record.events) or {"video_id": "", "frame_ids": []})],
+        "qa": lambda record: search_rows(record.query, 100, query_type="qa"),
+        "trake": lambda record: _trake_submissions(record.events),
     }
 
 
-def _trake_submission(events):
-    results = configured_search().search_trake(events, 100)
-    if results:
-        res = results[0]
-        return {
-            "video_id": res["video_id"],
-            "frame_ids": res["frame_ids"],
-            "score": res["score"],
-        }
-    return None
-
+def _trake_submissions(events, top_k=100):
+    """Every ranked TRAKE alignment, so R@5..R@100 can credit lower ranks."""
+    try:
+        results = configured_search().search_trake(events, top_k)
+    except ValueError:
+        # No alignment is a valid zero-score answer, not an evaluation failure.
+        return []
+    return [
+        {"video_id": res["video_id"], "frame_ids": res["frame_ids"], "score": res["score"]}
+        for res in results
+    ]
 
 
 def command_evaluate(args):
@@ -601,10 +601,9 @@ def command_evaluate(args):
         if args.save_baseline:
             Path(args.save_baseline).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
         if args.compare:
+            from backend.app.competition_evaluation import compare_reports
             baseline = json.loads(Path(args.compare).read_text())
-            result["delta"] = {key: result[key]["final_score"] - baseline[key]["final_score"]
-                for key in ("kis", "qa", "trake") if key in result and key in baseline}
-            result["delta"]["final_score"] = result["final_score"] - baseline["final_score"]
+            result.update(compare_reports(result, baseline))
             if args.max_regression is not None and result["delta"]["final_score"] < -args.max_regression:
                 emit(result, args)
                 raise RuntimeError("quality regression exceeds configured threshold")
