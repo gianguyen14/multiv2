@@ -1,0 +1,91 @@
+{
+  "dataset_id": "l21_keyframe_dev_v1",
+  "authoring": "Written by Claude (model-authored, not human-verified) from AIC25 keyframes of L21_V001-L21_V003. Each item points at a range of keyframe numbers n (inclusive); frame windows are derived from map-keyframes frame_idx, from frame_idx(n_start) to frame_idx(n_end + 1) - 1.",
+  "excluded": [
+    "Bus running a red light on National Road 22 (L21_V002 n105-113, L21_V003 n139-145): the same footage airs in both videos, so a query about it has two correct videos."
+  ],
+  "kis": [
+    {"video_id": "L21_V001", "n": [17, 18], "query": "biển cảnh báo màu vàng chữ đỏ ghi cảnh báo sạt lở nguy hiểm, tạm dừng lưu thông đối với xe 3 bánh trở lên"},
+    {"video_id": "L21_V001", "n": [15, 16], "extra_n": [[19, 19]], "query": "con đường bê tông ven sông bị sụt lún nứt vỡ, nước sông tràn lên mặt đường"},
+    {"video_id": "L21_V001", "n": [53, 59], "query": "giếng khoan phun cột nước trắng cao giữa bãi đất đỏ, người đàn ông áo sọc cầm chai nước đứng cạnh"},
+    {"video_id": "L21_V001", "n": [35, 35], "extra_n": [[43, 44]], "query": "đoàn cán bộ đội mũ tai bèo xanh và mũ bảo hiểm trắng đi kiểm tra bờ kè bị sạt lở"},
+    {"video_id": "L21_V001", "n": [36, 37], "query": "hai bàn tay chỉ vào bản vẽ thiết kế công trình bờ kè trải trên bàn"},
+    {"video_id": "L21_V001", "n": [39, 39], "query": "người đàn ông chạy xe máy trên con đường đất sạt lở ven kênh có dây cảnh báo"},
+    {"video_id": "L21_V001", "n": [41, 42], "extra_n": [[45, 46]], "query": "bờ kè bê tông hình chữ V dọc bờ sông bị nứt gãy, đổ nghiêng"},
+    {"video_id": "L21_V001", "n": [20, 20], "extra_n": [[28, 28]], "query": "hàng rào cọc gỗ chắn sóng ven biển, người đội nón dọn rác cạnh miếu thờ nhỏ"},
+    {"video_id": "L21_V001", "n": [6, 6], "extra_n": [[30, 30]], "query": "ảnh chụp từ trên cao bờ biển bị xói lở với dải đê bê tông màu trắng chạy dọc bờ"},
+    {"video_id": "L21_V001", "n": [7, 7], "query": "xe cứu thương chạy trong bệnh viện, tin trái tim được vận chuyển cấp tốc về Huế ghép cho bệnh nhân"},
+    {"video_id": "L21_V001", "n": [128, 129], "query": "nhiều điện thoại di động và xấp tiền bày trên bàn làm tang vật"},
+    {"video_id": "L21_V001", "n": [130, 130], "query": "bốn chiếc xe máy dựng cạnh nhau làm tang vật trong sân"},
+    {"video_id": "L21_V001", "n": [134, 147], "query": "người đàn ông mặc áo tù sọc xanh trắng ngồi ghế trong phòng hỏi cung có song sắt, công an ghi biên bản"},
+    {"video_id": "L21_V001", "n": [211, 217], "query": "lũ quét bùn đất, máy xúc và đám đông người mặc áo mưa nhiều màu đứng cạnh dòng nước đục"},
+    {"video_id": "L21_V001", "n": [222, 222], "query": "cháy rừng ban đêm, biển chỉ đường ghi Dubrovnik Metković Centar Marina"},
+    {"video_id": "L21_V001", "n": [228, 229], "query": "trực thăng màu vàng chữa cháy rừng, lính cứu hỏa đội mũ bảo hiểm đỏ"},
+    {"video_id": "L21_V001", "n": [235, 236], "query": "du khách chèo thuyền kayak màu xanh lá trên kênh giữa thành phố"},
+    {"video_id": "L21_V002", "n": [6, 6], "extra_n": [[18, 19]], "query": "tờ lịch tháng 9 màu đỏ với các ngày 31, 1, 2, 3 được khoanh tròn"},
+    {"video_id": "L21_V002", "n": [21, 23], "extra_n": [[7, 7]], "query": "cờ đỏ sao vàng treo dọc con hẻm nhỏ có xe máy qua lại"},
+    {"video_id": "L21_V002", "n": [20, 20], "query": "xe nâng màu cam chở các thùng carton trong nhà kho"},
+    {"video_id": "L21_V002", "n": [27, 28], "query": "lễ cắt băng đỏ khai mạc triển lãm y dược Medipharm Expo"},
+    {"video_id": "L21_V002", "n": [91, 101], "query": "tháp gạch cổ màu đỏ đổ nát giữa cánh đồng lúa xanh, nhìn từ trên cao"},
+    {"video_id": "L21_V002", "n": [115, 119], "query": "xe buýt chạy ban đêm bật đèn LED nhấp nháy xanh đỏ chói mắt"},
+    {"video_id": "L21_V002", "n": [181, 184], "query": "trẻ em nằm nổi trên mặt nước trong bể bơi phao tròn màu xanh để học bơi"},
+    {"video_id": "L21_V002", "n": [185, 186], "query": "thực hành ép tim hô hấp nhân tạo trên búp bê y tế"},
+    {"video_id": "L21_V002", "n": [198, 208], "query": "đàn muỗi bám trên tường trắng và trong lồng nuôi muỗi ở phòng thí nghiệm"},
+    {"video_id": "L21_V003", "n": [18, 25], "extra_n": [[6, 7]], "query": "đập thủy điện xả lũ, nước trắng xóa tuôn ra từ các cửa xả, thân đập có chữ EVN Thủy điện Hòa Bình"},
+    {"video_id": "L21_V003", "n": [8, 8], "query": "các bé đứng trước tấm phông chúc mừng sinh nhật bé Ca trong vườn thú"},
+    {"video_id": "L21_V003", "n": [10, 11], "query": "nhìn từ trên cao xuống hai chân người đang ngồi xích đu treo trên nóc tòa nhà"},
+    {"video_id": "L21_V003", "n": [28, 30], "query": "công trường thi công cao tốc nhìn từ trên cao với cột điện cao thế và mương thoát nước"},
+    {"video_id": "L21_V003", "n": [123, 129], "query": "ô tô màu bạc bị cháy hư hỏng nằm trong hầm đường bộ, công an và cứu hỏa đứng quanh"},
+    {"video_id": "L21_V003", "n": [131, 135], "query": "chiếc xe bốc cháy dữ dội ban đêm trên cầu, lính cứu hỏa phun nước dập lửa"},
+    {"video_id": "L21_V003", "n": [148, 150], "query": "camera giám sát quay sạp trái cây bên đường, người đi xe máy bị ngã"},
+    {"video_id": "L21_V003", "n": [211, 211], "query": "bàn tay cầm con chip bán dẫn nhỏ"},
+    {"video_id": "L21_V003", "n": [218, 226], "query": "sông băng trắng đổ từ dãy núi tuyết xuống mặt nước, nhìn từ boong tàu"},
+    {"video_id": "L21_V003", "n": [230, 240], "query": "lừa hoang mẹ và con non màu nâu nhạt đứng cạnh hàng rào gỗ trong vườn thú"}
+  ],
+  "qa": [
+    {"video_id": "L21_V001", "n": [34, 35], "query": "Cần Thơ thiệt hại hơn bao nhiêu tỷ đồng do sạt lở bờ sông?", "answers": ["14,5 tỷ đồng", "14,5 tỷ", "hơn 14,5 tỷ đồng"]},
+    {"video_id": "L21_V001", "n": [17, 18], "query": "Biển cảnh báo sạt lở tạm dừng lưu thông đối với loại xe nào?", "answers": ["xe 3 bánh trở lên", "xe 3 bánh"]},
+    {"video_id": "L21_V001", "n": [50, 59], "query": "Giếng nước cạn khô bỗng phun cao bao nhiêu?", "answers": ["hàng chục mét", "cao hàng chục mét"]},
+    {"video_id": "L21_V001", "n": [134, 147], "query": "Đối tượng lừa đảo bị bắt đã chiếm đoạt bao nhiêu tiền?", "answers": ["trên 10 tỷ đồng", "10 tỷ đồng", "10 tỷ"]},
+    {"video_id": "L21_V001", "n": [222, 222], "query": "Biển chỉ đường trong cảnh cháy rừng ban đêm ghi tên thành phố nào trên cùng?", "answers": ["Dubrovnik"]},
+    {"video_id": "L21_V001", "n": [235, 240], "query": "Đan Mạch khuyến khích du khách tham gia hoạt động gì?", "answers": ["làm sạch môi trường", "tham gia làm sạch môi trường"]},
+    {"video_id": "L21_V002", "n": [7, 7], "extra_n": [[15, 15]], "query": "Nghỉ lễ Quốc khánh 2/9 kéo dài bao nhiêu ngày liên tiếp?", "answers": ["4 ngày", "4 ngày liên tiếp", "4"]},
+    {"video_id": "L21_V002", "n": [27, 30], "query": "Triển lãm quốc tế chuyên ngành y dược tại TP.HCM là lần thứ mấy?", "answers": ["22", "lần thứ 22", "thứ 22"]},
+    {"video_id": "L21_V002", "n": [115, 119], "query": "Đội CSGT Rạch Chiếc xử phạt tài xế xe buýt độ gì?", "answers": ["đèn LED", "độ đèn LED"]},
+    {"video_id": "L21_V002", "n": [181, 195], "query": "Cách tiếp cận mới trong phòng chống đuối nước là của nước nào?", "answers": ["Thái Lan"]},
+    {"video_id": "L21_V003", "n": [25, 25], "extra_n": [[22, 23]], "query": "Thân đập trong cảnh xả lũ ghi tên thủy điện nào?", "answers": ["Hòa Bình", "thủy điện Hòa Bình"]},
+    {"video_id": "L21_V003", "n": [8, 9], "query": "Tiệc thôi nôi cho bé hà mã được tổ chức ở đâu?", "answers": ["Thảo Cầm Viên Sài Gòn", "Thảo Cầm Viên"]},
+    {"video_id": "L21_V003", "n": [10, 11], "query": "Xích đu trên cao ở thành phố nào?", "answers": ["Berlin"]},
+    {"video_id": "L21_V003", "n": [28, 30], "query": "Công trình chống ngập được thực hiện cho cao tốc nào?", "answers": ["Phan Thiết - Dầu Giây", "Phan Thiết Dầu Giây"]},
+    {"video_id": "L21_V003", "n": [123, 129], "query": "Ô tô bốc cháy giữa hầm nào?", "answers": ["hầm vượt sông Sài Gòn", "hầm Thủ Thiêm"]},
+    {"video_id": "L21_V003", "n": [148, 150], "query": "Ô tô mất lái ở Đà Nẵng tông bao nhiêu xe máy?", "answers": ["6", "6 xe máy"]},
+    {"video_id": "L21_V003", "n": [218, 226], "query": "Sông băng trên dãy núi nào tan chảy lần đầu tiên trong lịch sử?", "answers": ["Andes", "dãy Andes"]},
+    {"video_id": "L21_V003", "n": [230, 240], "query": "Vườn thú Anh đón thành viên mới là loài gì?", "answers": ["lừa hoang châu Á", "lừa hoang"]}
+  ],
+  "trake": [
+    {"video_id": "L21_V001", "events": [
+      {"n": [17, 18], "text": "biển cảnh báo sạt lở nguy hiểm màu vàng"},
+      {"n": [35, 35], "text": "đoàn cán bộ đội mũ tai bèo kiểm tra bờ kè sạt lở"},
+      {"n": [53, 59], "text": "giếng khoan phun cột nước trắng cao"}]},
+    {"video_id": "L21_V001", "events": [
+      {"n": [53, 59], "text": "giếng khoan phun cột nước trắng cao"},
+      {"n": [134, 147], "text": "người đàn ông mặc áo tù sọc ngồi trong phòng hỏi cung"},
+      {"n": [220, 226], "text": "cháy rừng dữ dội trên sườn đồi ban đêm"}]},
+    {"video_id": "L21_V002", "events": [
+      {"n": [6, 6], "text": "tờ lịch tháng 9 màu đỏ khoanh các ngày nghỉ lễ"},
+      {"n": [91, 101], "text": "tháp gạch cổ đổ nát giữa cánh đồng lúa"},
+      {"n": [198, 208], "text": "đàn muỗi trong phòng thí nghiệm"}]},
+    {"video_id": "L21_V002", "events": [
+      {"n": [27, 28], "text": "lễ cắt băng khai mạc triển lãm y dược"},
+      {"n": [181, 184], "text": "trẻ em học bơi trong bể bơi phao"},
+      {"n": [198, 208], "text": "đàn muỗi bám trên tường trắng"}]},
+    {"video_id": "L21_V003", "events": [
+      {"n": [18, 25], "text": "đập thủy điện xả lũ nước trắng xóa"},
+      {"n": [123, 129], "text": "ô tô cháy hư hỏng trong hầm đường bộ"},
+      {"n": [218, 226], "text": "sông băng đổ từ núi tuyết xuống mặt nước"}]},
+    {"video_id": "L21_V003", "events": [
+      {"n": [10, 11], "text": "hai chân người ngồi xích đu trên cao"},
+      {"n": [131, 135], "text": "xe bốc cháy ban đêm trên cầu"},
+      {"n": [230, 240], "text": "lừa hoang mẹ và con non cạnh hàng rào gỗ"}]}
+  ]
+}

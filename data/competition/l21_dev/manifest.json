@@ -1,0 +1,24 @@
+{
+  "dataset_id": "l21_keyframe_dev_v1",
+  "authoring": "Written by Claude (model-authored, not human-verified) from AIC25 keyframes of L21_V001-L21_V003. Each item points at a range of keyframe numbers n (inclusive); frame windows are derived from map-keyframes frame_idx, from frame_idx(n_start) to frame_idx(n_end + 1) - 1.",
+  "excluded": [
+    "Bus running a red light on National Road 22 (L21_V002 n105-113, L21_V003 n139-145): the same footage airs in both videos, so a query about it has two correct videos."
+  ],
+  "videos": [
+    "L21_V001",
+    "L21_V002",
+    "L21_V003"
+  ],
+  "counts": {
+    "kis": 36,
+    "qa": 18,
+    "trake": 6
+  },
+  "sha256": "3c15794ab790c2f93d713f280ec4c19a403f8ee5d71440485739d7373aaa44ee",
+  "limitations": [
+    "Model-authored from keyframes and not human-verified; spot-check before trusting small deltas.",
+    "Windows are keyframe spans, and every window contains indexed keyframes, so this measures ranking, not frame localisation.",
+    "Run the cross-video duplicate audit after indexing: repeated news footage makes a query ambiguous.",
+    "Frame IDs are zero-based source frames (map-keyframes frame_idx)."
+  ]
+}

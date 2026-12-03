@@ -1,0 +1,22 @@
+{
+  "dataset_id": "m27_three_video_dev",
+  "source": "scripts/create_m27_three_video_gt.py (hand-labelled, PyAV display-order frames, 30 fps)",
+  "videos": [
+    "L22_V001",
+    "L22_V002",
+    "L22_V003"
+  ],
+  "counts": {
+    "kis": 19,
+    "qa": 11,
+    "qa_negative": 10,
+    "trake": 6
+  },
+  "sha256": "79bbfd8347aabb74a4482eab8e3ed9351690a008a2dce2537160b9eb35c6452d",
+  "limitations": [
+    "Development set: 3 videos only; scores are not representative of the full corpus.",
+    "Frame IDs are zero-based source frames; evaluate with VIDEO_FRAME_ID_POLICY=zero_based.",
+    "The active index must contain L22_V001-L22_V003 for these queries to be answerable.",
+    "Q&A answers are matched exactly after normalisation; qa_negative.jsonl is reference only."
+  ]
+}

@@ -31,8 +31,11 @@ def evaluate_competition(ground_truth_root, runners):
                 **report,
                 "first_hit_rank": _first_hit_rank(submissions, scorer),
                 "latency_ms": round(latency_ms, 2),
+                **({"answer_contained_rank": _contained_rank(submissions, record)} if kind == "qa" else {}),
             })
         reports[kind] = _mean_report(query_reports)
+        if kind == "qa":
+            reports[kind].update(_contained_summary(query_reports))
         queries[kind] = query_reports
     reports["final_score"] = sum(reports[kind]["final_score"] for kind in KINDS) / len(KINDS)
     reports["queries"] = queries
@@ -41,10 +44,12 @@ def evaluate_competition(ground_truth_root, runners):
 
 def _scorer(kind, record):
     if kind == "kis":
-        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame}
+        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame,
+            "extra_intervals": record.extra_intervals}
         return lambda item: kis_r_score(item, truth)
     if kind == "qa":
-        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame}
+        truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame,
+            "extra_intervals": record.extra_intervals}
         answers = {normalize_text(value) for value in record.answers}
         return lambda item: kis_r_score(item, truth) * float(
             normalize_text(item.get("answer", "")) in answers)
@@ -58,6 +63,29 @@ def _first_hit_rank(submissions, scorer, limit=MAX_CUTOFF):
         if scorer(item) > 0.0:
             return rank
     return None
+
+
+def _contained_rank(submissions, record, limit=MAX_CUTOFF):
+    """Diagnostic only: first rank whose interval is hit and whose answer text contains a gold answer.
+
+    Unlike the official QA score this does not need an exact answer match, so it shows
+    whether retrieval and extraction find the evidence even when no short answer is produced.
+    """
+    truth = {"video_id": record.video_id, "start_frame": record.start_frame, "end_frame": record.end_frame,
+        "extra_intervals": record.extra_intervals}
+    golds = [f" {normalize_text(value)} " for value in record.answers if normalize_text(value)]
+    for rank, item in enumerate(submissions[:limit], 1):
+        text = f" {normalize_text(item.get('answer', ''))} "
+        if kis_r_score(item, truth) > 0.0 and any(gold in text for gold in golds):
+            return rank
+    return None
+
+
+def _contained_summary(query_reports):
+    total = len(query_reports) or 1
+    ranks = [report["answer_contained_rank"] for report in query_reports]
+    return {f"answer_contained@{cutoff}": sum(1 for rank in ranks if rank and rank <= cutoff) / total
+        for cutoff in (1, 5)}
 
 
 def _mean_report(reports):

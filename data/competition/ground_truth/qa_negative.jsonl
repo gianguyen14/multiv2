@@ -1,0 +1,10 @@
+{"query_id": "m27-qa-neg-001", "query": "Tổng thống Mỹ phát biểu tại thành phố nào?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-002", "query": "Vụ tai nạn giao thông ở Đắk Lắk khiến bao nhiêu người bị thương?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-003", "query": "Ai là ca sĩ biểu diễn trong lễ hội âm nhạc?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-004", "query": "Giá vàng miếng SJC hôm nay giảm bao nhiêu triệu đồng?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-005", "query": "Người dẫn chương trình nam mặc áo sơ mi màu vàng phải không?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-006", "query": "Tàu ngầm quân sự xuất hiện ở vùng biển nào?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-007", "query": "Cây cầu bắc qua sông dài bao nhiêu mét?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-008", "query": "Công ty sản xuất ô tô điện nào vừa tuyên bố phá sản?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-009", "query": "Trận động đất mạnh bao nhiêu độ richter?", "expected": "abstain"}
+{"query_id": "m27-qa-neg-010", "query": "Món ăn truyền thống nào được giới thiệu trong phóng sự ẩm thực?", "expected": "abstain"}
