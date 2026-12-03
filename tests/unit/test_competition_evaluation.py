@@ -91,3 +91,15 @@ def test_qa_answer_containment_needs_the_interval_and_a_whole_word(tmp_path):
     report = evaluate_competition(tmp_path, runners)
     assert report["qa"]["answer_contained@5"] == 0
     assert report["queries"]["qa"][0]["answer_contained_rank"] is None
+
+
+def test_compare_omits_the_interval_when_query_sets_differ():
+    from backend.app.competition_evaluation import compare_reports
+
+    def report(ids, score):
+        queries = {kind: [{"query_id": i, "final_score": score} for i in ids] for kind in ("kis", "qa", "trake")}
+        return {"final_score": score, "queries": queries, **{kind: {"final_score": score} for kind in queries}}
+
+    result = compare_reports(report(["a", "b"], 1.0), report(["a"], 0.0))
+    assert "paired_delta_ci95" not in result and result["delta"]["final_score"] == 1.0
+    assert "paired_delta_ci95" in compare_reports(report(["a"], 1.0), report(["a"], 0.0))

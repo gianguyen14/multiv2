@@ -1,8 +1,8 @@
 """BM25 over OCR/ASR text records with Vietnamese-aware terms.
 
 Terms per text are its syllables, adjacent-syllable bigrams (cheap stand-in for
-compound words and phrase order) and joins of adjacent alphanumeric syllables
-that both contain a digit (``79h 6072`` -> ``79h6072``), so licence plates and
+compound words and phrase order) and joins of up to four adjacent syllables
+that each contain a digit (``79h 6072`` -> ``79h6072``), so licence plates and
 codes match however OCR split them.
 
 No stopword list: inverse document frequency down-weights broadcast overlays
@@ -28,6 +28,8 @@ from itertools import pairwise
 
 from backend.app.retrieval.vi_text import fold_diacritics
 
+MAX_JOIN = 4  # plates and codes OCR split into up to this many fragments
+
 
 def _has_digit(token: str) -> bool:
     return any(ch.isdigit() for ch in token)
@@ -37,8 +39,11 @@ def text_terms(tokens: list[str]) -> list[str]:
     terms = list(tokens)
     for left, right in pairwise(tokens):
         terms.append(f"{left} {right}")
-        if _has_digit(left) and _has_digit(right):
-            terms.append(left + right)
+    for start in range(len(tokens)):
+        for end in range(start + 1, min(start + MAX_JOIN, len(tokens))):
+            if not (_has_digit(tokens[end - 1]) and _has_digit(tokens[end])):
+                break
+            terms.append("".join(tokens[start:end + 1]))
     return terms
 
 

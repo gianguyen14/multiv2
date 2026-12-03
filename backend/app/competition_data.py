@@ -86,15 +86,19 @@ def load_jsonl(path, record_type):
     return records
 
 
+def _is_interval(value):
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(frame) is int for frame in value) and 0 <= value[0] <= value[1])
+
+
 def _validate(record):
     if not record.query_id or not record.video_id:
         raise ValueError("query_id and video_id are required")
     if isinstance(record, (KISGroundTruth, QAGroundTruth)):
         if record.start_frame < 0 or record.end_frame < record.start_frame:
             raise ValueError("invalid frame interval")
-        for interval in record.extra_intervals:
-            if len(interval) != 2 or interval[0] < 0 or interval[1] < interval[0]:
-                raise ValueError("invalid frame interval in extra_intervals")
+        if not isinstance(record.extra_intervals, list) or not all(map(_is_interval, record.extra_intervals)):
+            raise ValueError("invalid frame interval in extra_intervals")
     if isinstance(record, QAGroundTruth) and not record.answers:
         raise ValueError("QA answers are required")
     if isinstance(record, TRAKEGroundTruth):

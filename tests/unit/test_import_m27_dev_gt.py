@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from backend.app.competition_data import validate_dataset
 from backend.app.competition_evaluation import evaluate_competition
 from tools.import_m27_dev_gt import _source_rows, convert, write
@@ -33,3 +35,16 @@ def test_output_is_deterministic(tmp_path):
     second = write(convert(_source_rows()), tmp_path / "b")
     assert first["sha256"] == second["sha256"]
     assert json.loads((tmp_path / "a" / "manifest.json").read_text())["sha256"] == first["sha256"]
+
+
+@pytest.mark.parametrize("extra", [[10, 20], None, [[1]], [["a", "b"]], [[5, 1]], 3])
+def test_malformed_extra_intervals_are_reported_not_raised_as_type_errors(tmp_path, extra):
+    import json
+
+    from backend.app.competition_data import load_jsonl
+
+    path = tmp_path / "kis.jsonl"
+    path.write_text(json.dumps({"query_id": "q", "query": "x", "video_id": "v", "start_frame": 1,
+                                "end_frame": 2, "extra_intervals": extra}) + "\n")
+    with pytest.raises(ValueError):
+        load_jsonl(path, "kis")

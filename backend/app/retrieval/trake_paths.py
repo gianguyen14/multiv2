@@ -93,6 +93,8 @@ def _video_paths(
             last_row[key] = row_ref
             bucket = next_states.setdefault(key, [])
             bucket.append(item)
+            if len(bucket) >= 2 * keep:  # bound memory; only ``keep`` can survive
+                bucket[:] = heapq.nsmallest(keep, bucket, key=lambda value: _rank_key(*value))
 
         for key, paths in states.items():
             previous = last_row[key]

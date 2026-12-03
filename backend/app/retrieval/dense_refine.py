@@ -113,12 +113,14 @@ def refine_trake_frames(
     decode: Decode,
     encode_images: EncodeImages,
     config: DenseRefineConfig,
+    baseline_scores: list[float] | None = None,
 ) -> list[tuple[int, int, float | None]]:
     """Refine one TRAKE alignment's (frame_id, source_index, timestamp) per event.
 
     Each event searches its own window, clamped strictly between the
     neighbouring events' (already refined) timestamps so order is preserved.
-    Events without a timestamp keep their frame.
+    Events without a timestamp keep their frame, and so does an event whose best
+    sampled frame does not beat its indexed score (``baseline_scores``).
     """
     refined = list(frames)
     for index, (frame_id, source_index, timestamp) in enumerate(frames):
@@ -136,7 +138,7 @@ def refine_trake_frames(
             best = best_frame_in_window(event_vectors[index], video_id, low, high, decode, encode_images)
         except (OSError, RuntimeError, ValueError):
             continue
-        if best is None:
+        if best is None or (baseline_scores is not None and best.score <= baseline_scores[index]):
             continue
         offset = frame_id - source_index
         refined[index] = (best.source_index + offset, best.source_index, best.timestamp_seconds)

@@ -829,3 +829,16 @@ def test_search_variants_keep_best_visual_score_per_frame(runtime, tmp_path):
               for row in provider.search_single("t0", top_k=6, variants=["t2"])}
     assert single[_canonical_uid(0)] == 1.0 and single[_canonical_uid(2)] == 0.0
     assert merged[_canonical_uid(0)] == 1.0 and merged[_canonical_uid(2)] == 1.0
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+def test_trake_leading_miss_interpolates_source_frames_before_the_id_offset(offset):
+    from types import SimpleNamespace
+
+    from backend.app.services.qwen_runtime_search import _trake_positions
+
+    matched = {"frame_id": 1 + offset, "source_frame_index_zero_based": 1, "timestamp_seconds": 0.04}
+    path = SimpleNamespace(matched=[matched])
+    frame_ids, source, timestamp = _trake_positions(path, [None, None, (1, 0.04)])
+    assert frame_ids == [offset, offset, 1 + offset]
+    assert source == 0 and timestamp == 0.0
