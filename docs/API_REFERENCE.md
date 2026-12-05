@@ -307,7 +307,7 @@ Each candidate row is augmented with question answer synthesis fields:
 ```
 
 #### QA Synthesis Behavior & Status Notes:
-- **`answer_backend`**: `"remote_llm"` when synthesized by external model; `"extractive"` when using local text snippet.
+- **`answer_backend`**: `"remote_llm"` when synthesized by external model; `"extractive"` when using local text snippet; `"vlm"` when read from the frame by the local model (`QA_VLM_ENABLED`).
 - **`answer_status`**:
   - `"ok"`: Successfully synthesized concise Vietnamese answer ($\le 100$ characters).
   - `"abstained"`: Model returned `"Không đủ bằng chứng."`.

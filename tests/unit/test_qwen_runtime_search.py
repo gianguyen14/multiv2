@@ -13,6 +13,7 @@ from pathlib import Path
 import faiss
 import numpy as np
 import pytest
+from PIL import Image
 
 from backend.app.services.qwen_runtime_search import (
     QwenRuntimeSearch,
@@ -550,6 +551,7 @@ def test_search_is_readonly(runtime, tmp_path):
 
 def test_create_app_defaults_to_qwen_backend(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+
     from backend.app.main import create_app
 
     monkeypatch.delenv("SEARCH_BACKEND", raising=False)
@@ -564,6 +566,7 @@ def test_create_app_defaults_to_qwen_backend(tmp_path, monkeypatch):
 
 def test_create_app_selects_provider_by_env(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+
     from backend.app.main import create_app
 
     monkeypatch.setenv("SEARCH_BACKEND", "qwen3_vl")
@@ -576,6 +579,7 @@ def test_create_app_selects_provider_by_env(tmp_path, monkeypatch):
 
 def test_create_app_accepts_legacy_encoder_alias(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+
     from backend.app.main import create_app
 
     monkeypatch.delenv("SEARCH_BACKEND", raising=False)
@@ -586,6 +590,7 @@ def test_create_app_accepts_legacy_encoder_alias(tmp_path, monkeypatch):
 
 def test_create_app_legacy_siglip_backend(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+
     from backend.app.main import create_app
 
     monkeypatch.setenv("SEARCH_BACKEND", "siglip2")
@@ -605,6 +610,7 @@ def test_create_app_rejects_unknown_backend(monkeypatch):
 
 def test_api_runtime_errors_are_sanitized(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+
     from backend.app.main import create_app
 
     class FailingProvider:
@@ -842,3 +848,32 @@ def test_trake_leading_miss_interpolates_source_frames_before_the_id_offset(offs
     frame_ids, source, timestamp = _trake_positions(path, [None, None, (1, 0.04)])
     assert frame_ids == [offset, offset, 1 + offset]
     assert source == 0 and timestamp == 0.0
+
+
+def test_qa_vlm_is_off_by_default(runtime, tmp_path):
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    provider._decode_frames = lambda *args: pytest.fail("decoded with the flag off")
+    provider.handle({"query_type": "qa", "query": "Biển số xe là gì?", "top_k": 3})
+    assert provider.vlm_ask is None and "qa_vlm" not in provider.last_query_metrics
+
+
+def test_qa_vlm_flag_answers_from_decoded_frames(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_VLM_ENABLED", "true")
+    monkeypatch.setenv("QA_VLM_MODEL_DIR", str(tmp_path / "vlm-4b"))
+    provider = _search(runtime, _touch_model(tmp_path / "model"), "x")
+    prompts = []
+
+    def ask(image, prompt):
+        prompts.append(prompt)
+        return '{"tiles": [1]}' if prompt.startswith("Ảnh này ghép") else "50H"
+
+    provider.vlm_ask = ask
+    provider._decode_frames = lambda video_id, timestamps: {
+        time: Image.new("RGB", (64, 36)) for time in timestamps}
+    rows = provider.handle({"query_type": "qa", "query": "Biển số xe là gì?", "top_k": 3})
+    assert (rows[0]["answer"], rows[0]["answer_backend"], rows[0]["answer_model"]) == ("50H", "vlm", "vlm-4b")
+    assert all(row["answer_backend"] == "extractive" for row in rows[1:])
+    assert provider.last_query_metrics["qa_vlm"]["status"] == "ok"
+    assert len(prompts) == 2
+    provider.handle({"query_type": "kis", "query": "Biển số xe", "top_k": 3})
+    assert len(prompts) == 2 and "qa_vlm" not in provider.last_query_metrics

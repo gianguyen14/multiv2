@@ -115,3 +115,44 @@ def decode_frame_indices(path, indices):
         if targets and frame.source_frame_index_zero_based >= targets[-1]:
             break
     return [output[index] for index in targets if index in output]
+
+
+SEEK_MARGIN_S = 1.0  # land before the preceding keyframe boundary, then decode forward
+
+
+def decode_frames_at(path, timestamps) -> dict[float, Image.Image]:
+    """Image of the frame shown at each timestamp, reached by seeking.
+
+    Much cheaper than :func:`decode_frame_indices` for a few frames of a long
+    video: only the span from the preceding keyframe is decoded and only the
+    returned frames are converted. It yields no source frame index, so use it
+    to look at frames, never to report them. Timestamps past the end are absent.
+    """
+    targets = sorted({float(value) for value in timestamps})
+    if targets and targets[0] < 0:
+        raise ValueError("timestamps must be non-negative")
+    try:
+        import av
+    except ImportError as exc:
+        raise VideoDecodeError("PyAV is required for video decoding") from exc
+    output = {}
+    try:
+        with av.open(str(path)) as container:
+            stream = next((item for item in container.streams if item.type == "video"), None)
+            if stream is None:
+                raise VideoDecodeError("video stream is missing")
+            rate = stream.average_rate
+            tolerance = 0.5 / float(rate) if rate else 0.02  # half a frame
+            for target in targets:
+                start = max(0.0, target - SEEK_MARGIN_S)
+                container.seek(int(start / stream.time_base), stream=stream, backward=True)
+                for frame in container.decode(stream):
+                    time_base = frame.time_base or stream.time_base
+                    if frame.pts is not None and float(frame.pts * time_base) >= target - tolerance:
+                        output[target] = frame.to_image().convert("RGB")
+                        break
+    except VideoDecodeError:
+        raise
+    except Exception as exc:
+        raise VideoDecodeError(f"unable to decode video: {path}") from exc
+    return output

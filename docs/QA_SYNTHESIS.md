@@ -202,6 +202,14 @@ Every search result item in `POST /api/search` when `query_type="qa"` includes t
 
 ---
 
+## Local Visual Answering (experimental, off by default)
+
+`QA_VLM_ENABLED=true` adds a step after the text-based answers on the `qwen3_vl` backend: the frames of the top `QA_VLM_CANDIDATES` rows are decoded from the raw video, screened as numbered contact sheets, and the flagged frames (at most 4; the top 3 when none is flagged) are read at full resolution together with the OCR/ASR text within 5 seconds. Rows that yield an answer get `answer_backend="vlm"`, `answer_model=<model directory name>`, `answer_status="ok"`; ranking and all other rows are unchanged. If the model or video cannot be used, the text-based answers remain. See `docs/RUNTIME_CONFIG.md` for the variables.
+
+Offline measurement (18 unverified L21 questions on a Colab T4; the correct frame was planted among 16 same-video frames, so this is **not** a system score): Qwen3-VL-4B-Instruct answered 9/18 given the correct frame and 8/18 through screening (5.3 s per question); the 2B model answered 5/18 in both. The packed-DB retrieval and the video decoding step were not part of that measurement.
+
+---
+
 ## 5. Environment Variables Reference
 
 | Variable | Type | Default | Clamped Range | Description |
