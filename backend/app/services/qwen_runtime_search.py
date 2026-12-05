@@ -66,6 +66,12 @@ from backend.app.services.qa_answer_synthesizer import (
     QAAnswerResult,
     QAAnswerSynthesizer,
 )
+from backend.app.services.qa_vlm import (
+    LocalVisionChat,
+    answer_rows,
+    frame_context,
+    qa_vlm_config_from_env,
+)
 from backend.app.services.video_source import video_url_for
 from backend.app.video.frame_index import load_current_frame_index
 
@@ -386,6 +392,9 @@ class QwenRuntimeSearch:
         self._dimension = None
         self._generation_id = None
         self._validated_generation_id = None
+        self.qa_vlm_config = qa_vlm_config_from_env()
+        self.vlm_ask = (LocalVisionChat(self.qa_vlm_config.model_dir)
+                        if self.qa_vlm_config.enabled else None)
         self.last_query_plan = None
         self.last_query_metrics = {}
 
@@ -710,6 +719,24 @@ class QwenRuntimeSearch:
         row["answer_status"] = "disabled"
         return evidence[:100]
 
+    def _decode_frames(self, video_id: str, timestamps: list[float]):
+        from backend.app.services.video_source import resolve_video_path
+        from backend.app.video.video_decoder import decode_frames_at
+
+        return decode_frames_at(resolve_video_path(video_id), timestamps)
+
+    def _qa_vlm(self, query: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+        videos = {row["video_id"] for row in rows[: self.qa_vlm_config.candidates]}
+        ocr = [r for r in self._ocr_records if r["video_id"] in videos] if self.enable_ocr else []
+        asr = [r for r in self._asr_records if r["video_id"] in videos] if self.enable_asr else []
+
+        def context_of(row):
+            if row.get("timestamp_seconds") is None:
+                return ""
+            return frame_context(row["video_id"], float(row["timestamp_seconds"]), ocr, asr)
+
+        return answer_rows(rows, query, self.vlm_ask, self._decode_frames, context_of, self.qa_vlm_config)
+
     def search_trake(self, events: list[str], top_k: int = 100) -> list[dict[str, Any]]:
         """Ranked TRAKE alignments: one video each, increasing frames per event.
 
@@ -807,6 +834,7 @@ class QwenRuntimeSearch:
         query_type = request.get("query_type", "kis")
         top_k = int(request.get("top_k", 100))
         started = time.perf_counter()
+        vlm_metrics = None
 
         if query_type == "trake":
             events = request.get("events")
@@ -839,6 +867,8 @@ class QwenRuntimeSearch:
                     row["answer_backend"] = synthesis.backend
                     row["answer_model"] = synthesis.model
                     row["answer_status"] = synthesis.status
+                if self.qa_vlm_config.enabled:
+                    vlm_metrics = self._qa_vlm(query, results)
         elif query_type == "image":
             raise RuntimeError(
                 "image search is not supported by the qwen3_vl backend; "
@@ -852,6 +882,8 @@ class QwenRuntimeSearch:
             "generation_id": self._generation_id,
             "total_query_ms": round((time.perf_counter() - started) * 1000.0, 2),
         }
+        if vlm_metrics is not None:
+            self.last_query_metrics["qa_vlm"] = vlm_metrics
         return results
 
     def search_image(self, image_or_path, top_k=100, deduplicate=True):
